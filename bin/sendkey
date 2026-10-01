@@ -1,0 +1,23 @@
+#!/bin/bash
+# Key sender for hexecute dispatch. Sleep is handled by hexecute-dispatch.
+case "$1" in
+  alt-f4)       exec ydotool key 56:1 62:1 62:0 56:0 ;;
+  pgup)         exec ydotool key 104:1 104:0 ;;
+  pgdn)         exec ydotool key 109:1 109:0 ;;
+  ctrl-w)       exec ydotool key 29:1 17:1 17:0 29:0 ;;
+  ctrl-t)       exec ydotool key 29:1 20:1 20:0 29:0 ;;
+  ctrl-shift-t) exec ydotool key 29:1 42:1 20:1 20:0 42:0 29:0 ;;
+  super-d)      exec ydotool key 125:1 32:1 32:0 125:0 ;;
+  super-space)  exec ydotool key 125:1 57:1 57:0 125:0 ;;
+  escape)       exec ydotool key 1:1 1:0 ;;
+  enter)        exec ydotool key 28:1 28:0 ;;
+  tab)          exec ydotool key 15:1 15:0 ;;
+  ctrl-c)       exec ydotool key 29:1 46:1 46:0 29:0 ;;
+  ctrl-v)       exec ydotool key 29:1 47:1 47:0 29:0 ;;
+  ctrl-a)       exec ydotool key 29:1 30:1 30:0 29:0 ;;
+  super+shift+prtsc) exec ydotool key 125:1 42:1 99:1 99:0 42:0 125:0 ;;
+  *)
+    echo "Usage: sendkey <name>"
+    exit 1
+    ;;
+esac

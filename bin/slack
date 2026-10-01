@@ -1,0 +1,8 @@
+#!/bin/bash
+
+# Force the environment to recognize your Wayland session
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export WAYLAND_DISPLAY=wayland-0
+
+# Simply call the flatpak directly
+/usr/bin/flatpak run com.slack.Slack

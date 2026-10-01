@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+import os
+import stat
+import subprocess
+
+SCRIPTS_DIR = os.path.expanduser("~/scripts")
+
+# Database of your custom scripts
+INFO = {
+    "auto-scrcpy.sh": {
+        "usage": "auto-scrcpy.sh",
+        "desc": "Automatically launches scrcpy (screen mirroring) when an Android device is connected via USB.",
+        "type": "background"
+    },
+    "review_sessions.sh": {
+        "usage": "review_sessions.sh",
+        "desc": "Queries your local OpenCode database and resumes active project sessions.",
+        "type": "command"
+    },
+    "set_desktop.sh": {
+        "usage": "set_desktop.sh",
+        "desc": "Opens VLC media player and forces it to a specific KDE virtual desktop.",
+        "type": "background"
+    },
+    "transcribe_videos": {
+        "usage": "transcribe_videos [--model SIZE] [--device DEVICE] [--lang LANG]",
+        "desc": "Generates .srt subtitles from videos in the current directory using AI (faster_whisper).",
+        "type": "command"
+    },
+    "vba_extract.py": {
+        "usage": "vba_extract.py <file.xlsm>",
+        "desc": "Extracts VBA macro binary files (vbaProject.bin) from Excel .xlsm files.",
+        "type": "command"
+    },
+    "video-compress.sh": {
+        "usage": "video-compress.sh [target_directory]",
+        "desc": "Batch compresses videos (H.265) in a directory, with options for resizing and removing audio.",
+        "type": "command"
+    },
+    "vs-backup.py": {
+        "usage": "vs-backup.py",
+        "desc": "Background daemon that automatically creates compressed backups of Vintage Story saves when playing.",
+        "type": "background"
+    },
+    "list_scripts": {
+        "usage": "list_scripts",
+        "desc": "Displays this menu listing all your custom scripts and what they do.",
+        "type": "command"
+    },
+    "commands.sh": {
+        "usage": "commands.sh",
+        "desc": "Interactive menu of handy shell command snippets (copy to clipboard).",
+        "type": "command"
+    },
+    "migrate.sh": {
+        "usage": "migrate.sh <path_to_new_instance>",
+        "desc": "Migrates Minecraft mods, saves, configs, and resource packs between Prism Launcher instances.",
+        "type": "command"
+    },
+    "second_cursor.py": {
+        "usage": "second_cursor.py",
+        "desc": "Dual-mouse daemon — enables two independent mice with virtual cursor overlay and gaming mode toggle.",
+        "type": "background"
+    },
+    "ssh_phone.sh": {
+        "usage": "ssh_phone.sh",
+        "desc": "Pings phone, triggers MacroDroid webhook to toggle SSH, then connects via SSH.",
+        "type": "command"
+    }
+}
+
+def print_category(title, files, icon):
+    if not files:
+        return
+    print("\n" + "-"*85)
+    print(f" {title}")
+    print("-" * 85)
+    
+    for f in files:
+        info = INFO.get(f)
+        print(f"\n{icon} \033[1;36m{f}\033[0m")
+        
+        if info:
+            print(f"   \033[1;33mUsage:\033[0m {info['usage']}")
+            print(f"   \033[1;32mDesc:\033[0m  {info['desc']}")
+        else:
+            print(f"   \033[1;33mUsage:\033[0m {f} [...]")
+            print(f"   \033[1;32mDesc:\033[0m  (No description available. You can add it inside the list_scripts file!)")
+        
+def main():
+    print("\n" + "="*85)
+    print(f" 🧰 MY CUSTOM SCRIPTS (Located in {SCRIPTS_DIR})")
+    print("="*85)
+    
+    if not os.path.exists(SCRIPTS_DIR):
+        print("Scripts directory not found!")
+        return
+
+    all_files = sorted(os.listdir(SCRIPTS_DIR))
+    executables = []
+    
+    for f in all_files:
+        path = os.path.join(SCRIPTS_DIR, f)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            executables.append(f)
+            
+    background_scripts = [f for f in executables if INFO.get(f, {}).get("type") == "background"]
+    command_scripts = [f for f in executables if INFO.get(f, {}).get("type", "command") == "command"]
+    
+    print_category("▶️  COMMAND LINE UTILITIES", command_scripts, "🟢")
+    print_category("🔄 BACKGROUND DAEMONS / MONITORS", background_scripts, "🟡")
+    
+    print("\n" + "="*85)
+    print(" Select a script to run:")
+    for i, s in enumerate(command_scripts, 1):
+        info = INFO.get(s, {})
+        print(f"  {i}. {s}  — {info.get('desc', '')}")
+    print("  0. Exit")
+    
+    choice = input("\nEnter number: ")
+    if choice.isdigit() and 0 < int(choice) <= len(command_scripts):
+        selected = command_scripts[int(choice) - 1]
+        path = os.path.join(SCRIPTS_DIR, selected)
+        print(f"\nRunning ./{selected} ...\n")
+        subprocess.run(path)
+    else:
+        print("Exiting.")
+
+if __name__ == '__main__':
+    main()

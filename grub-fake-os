@@ -1,0 +1,1011 @@
+#!/usr/bin/bash
+set -o pipefail
+
+# ╔══════════════════════════════════════════════════════════╗
+# ║                grub-fake-os  —  v1.0                    ║
+# ║  Populate your GRUB menu with fictional OS entries      ║
+# ║  that all secretly boot Fedora.                         ║
+# ╚══════════════════════════════════════════════════════════╝
+
+# ======== CONFIG ========
+CONFIG_DIR="${HOME}/.config/grub-fake-os"
+ENTRIES_FILE="${CONFIG_DIR}/entries.conf"
+STATE_FILE="${CONFIG_DIR}/state.conf"
+BACKUPS_DIR="${CONFIG_DIR}/backups"
+GRUB_CUSTOM="/etc/grub.d/40_custom"
+GRUB_MAIN=""
+
+# ======== COLORS ========
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
+CYAN='\033[0;36m'; MAGENTA='\033[0;35m'; BLUE='\033[0;34m'
+BOLD='\033[1m'; DIM='\033[2m'; NC='\033[0m'
+
+# ======== UTILITY FUNCTIONS ========
+warn() { echo -e "${YELLOW}${BOLD}⚠${NC} $*" >&2; }
+die()  { echo -e "${RED}${BOLD}✗${NC} $*" >&2; exit 1; }
+info() { echo -e "${CYAN}→${NC} $*"; }
+ok()   { echo -e "${GREEN}${BOLD}✓${NC} $*"; }
+
+prompt_yes() {
+  local prompt="${1:-Continue?}"
+  local resp
+  echo -en "${BOLD}${prompt} [Y/n]${NC} "
+  read -r resp
+  [[ ! "$resp" =~ ^[nN] ]]
+}
+
+sudo_it() {
+  if [[ $EUID -ne 0 ]]; then
+    command -v sudo &>/dev/null || die "Need root. Run with sudo or as root."
+    sudo "$@"
+  else
+    "$@"
+  fi
+}
+
+# ======== CLASSES DATABASE ========
+CLASS_CATEGORIES=(
+  "Linux Distros        |arch:Arch Linux,gentoo:Gentoo,fedora:Fedora,debian:Debian,ubuntu:Ubuntu,mint:Linux Mint,manjaro:Manjaro,void:Void Linux,nixos:NixOS,slackware:Slackware,devuan:Devuan,centos:CentOS,redhat:Red Hat,opensuse:openSUSE,suse:SUSE,pop:Pop!_OS,elementary:elementary,alpine:Alpine,artix:Artix,kali:Kali Linux,parrot:Parrot,blackarch:BlackArch,tails:Tails,tinycore:Tiny Core,puppy:Puppy Linux,slitaz:SliTaz,mandriva:Mandriva,almalinux:AlmaLinux,rockylinux:Rocky Linux,trisquel:Trisquel,solus:Solus,deepin:Deepin,zorin:Zorin OS,endeavouros:EndeavourOS,garuda:Garuda Linux"
+  "Windows / DOS        |windows:Windows,windows10:Windows 10,windows11:Windows 11,win:Windows (generic),vista:Windows Vista,win7:Windows 7,win8:Windows 8,freedos:FreeDOS,dos:DOS"
+  "macOS & BSD          |macos:macOS,osx:macOS (OS X),freebsd:FreeBSD,openbsd:OpenBSD,netbsd:NetBSD,dragonfly:DragonFly BSD,trueos:TrueOS"
+  "Retro / Esoteric     |hurd:GNU Hurd,gnu:GNU,haiku:Haiku,reactos:ReactOS,solaris:Solaris,illumos:illumos,minix:MINIX,plan9:Plan 9,inferno:Inferno,kolibri:KolibriOS"
+  "DE / WM              |gnome:GNOME,kde:KDE,xfce:Xfce,mate:MATE,cinnamon:Cinnamon,budgie:Budgie,sway:Sway,i3:i3,lxde:LXDE,lxqt:LXQt"
+  "Other                |android:Android,chromeos:ChromeOS,coreos:CoreOS,clear:Clear Linux,generic:Linux (generic),linux:Linux,menu:GRUB Menu,os_unknown:Unknown OS,opendesktop:OpenDesktop"
+)
+
+# Build flat class lookup
+declare -A CLASS_LABELS
+for cat_entry in "${CLASS_CATEGORIES[@]}"; do
+  items="${cat_entry#*|}"
+  IFS=',' read -ra items_arr <<< "$items"
+  for item in "${items_arr[@]}"; do
+    cls="${item%%:*}"
+    lbl="${item#*:}"
+    CLASS_LABELS["$cls"]="$lbl"
+  done
+done
+
+# ======== STATE MANAGEMENT ========
+ensure_dirs() {
+  mkdir -p "$CONFIG_DIR" "$BACKUPS_DIR"
+}
+
+detect_grub_main() {
+  local test_cmd=""
+  if [[ $EUID -ne 0 ]] && command -v sudo &>/dev/null; then
+    test_cmd="sudo test"
+  else
+    test_cmd="test"
+  fi
+  $test_cmd -f /boot/grub2/grub.cfg 2>/dev/null && { GRUB_MAIN="/boot/grub2/grub.cfg"; return 0; }
+  $test_cmd -f /boot/grub/grub.cfg 2>/dev/null  && { GRUB_MAIN="/boot/grub/grub.cfg";  return 0; }
+  return 1
+}
+
+detect_kernel() {
+  local grubby_out
+  grubby_out=$(grubby --info=DEFAULT 2>/dev/null) || return 1
+
+  local kernel_line initrd_line
+  kernel_line=$(echo "$grubby_out" | grep '^kernel=' | head -1)
+  initrd_line=$(echo "$grubby_out" | grep '^initrd=' | head -1)
+
+  [[ -z "$kernel_line" ]] && return 1
+
+  local kernel_path="${kernel_line#kernel=}"
+  kernel_path="${kernel_path#\"}"; kernel_path="${kernel_path%\"}"
+  local ver="${kernel_path##*/}"
+  ver="${ver#vmlinuz-}"
+
+  local initrd_path="${initrd_line#initrd=}"
+  initrd_path="${initrd_path#\"}"; initrd_path="${initrd_path%\"}"
+  local initrd_ver="${initrd_path##*/}"
+  initrd_ver="${initrd_ver#initramfs-}"
+  initrd_ver="${initrd_ver%.img}"
+
+  # Get root UUID from the running system (works regardless of kernel args format)
+  local root_uuid
+  root_uuid=$(findmnt -n -o UUID / 2>/dev/null)
+  if [[ -z "$root_uuid" ]]; then
+    local root_dev
+    root_dev=$(findmnt -n -o SOURCE / 2>/dev/null)
+    [[ -n "$root_dev" ]] && root_uuid=$(blkid -s UUID -o value "$root_dev" 2>/dev/null)
+  fi
+
+  [[ -z "$ver" || "$ver" == */* || -z "$root_uuid" ]] && return 1
+
+  echo "kernel_version=$ver"
+  echo "initrd_version=$initrd_ver"
+  echo "root_uuid=$root_uuid"
+}
+
+load_state() {
+  [[ -f "$STATE_FILE" ]] && source "$STATE_FILE"
+  # Reject state with broken values (old format with paths, or "args" from failed extraction)
+  if [[ -n "$FK_KERNEL" && "$FK_KERNEL" == */* ]]; then
+    FK_KERNEL=""; FK_ROOT=""; FK_INITRD=""
+  fi
+  if [[ -n "$FK_ROOT" && "$FK_ROOT" == *[!a-fA-F0-9-]* ]]; then
+    FK_KERNEL=""; FK_ROOT=""; FK_INITRD=""
+  fi
+}
+
+save_state() {
+  local kv="$1" iv="$2" rn="$3"
+  cat > "$STATE_FILE" <<EOF
+FK_KERNEL="$kv"
+FK_INITRD="$iv"
+FK_ROOT="$rn"
+FK_UPDATED="$(date +%s)"
+EOF
+}
+
+auto_update_kernel() {
+  local detected
+  detected=$(detect_kernel 2>/dev/null)
+  if [[ -z "$detected" ]]; then
+    load_state
+    [[ -n "$FK_KERNEL" ]] && return 1
+    die "Cannot detect kernel. Run with sudo or 'grub-fake-os doctor'."
+  fi
+
+  local kv iv rn
+  kv=$(echo "$detected" | grep '^kernel_version=' | cut -d= -f2)
+  iv=$(echo "$detected" | grep '^initrd_version=' | cut -d= -f2)
+  rn=$(echo "$detected" | grep '^root_uuid=' | cut -d= -f2)
+
+  load_state
+  local old_kv="$FK_KERNEL"
+
+  if [[ "$kv" != "$old_kv" ]]; then
+    save_state "$kv" "$iv" "$rn"
+    if [[ -n "$old_kv" ]]; then
+      echo -e "${YELLOW}◴${NC} Kernel updated: ${DIM}$old_kv${NC} → ${BOLD}$kv${NC}"
+    fi
+    return 0
+  fi
+  return 1
+}
+
+# ======== ENTRY MANAGEMENT ========
+list_entries() {
+  [[ ! -f "$ENTRIES_FILE" ]] && return
+  local line_num=0
+  while IFS= read -r line; do
+    line_num=$((line_num + 1))
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    local name="${line%%|*}"
+    local class="${line##*|}"
+    echo "$line_num|$name|$class"
+  done < "$ENTRIES_FILE"
+}
+
+read_entries() {
+  local -n arr=$1
+  arr=()
+  [[ ! -f "$ENTRIES_FILE" ]] && return
+  while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    arr+=("$line")
+  done < "$ENTRIES_FILE"
+}
+
+write_entries() {
+  local -n arr=$1
+  cat > "$ENTRIES_FILE" <<'EOF'
+# grub-fake-os entries
+# Format: Display Name|class
+# Lines starting with # are ignored.
+EOF
+  for entry in "${arr[@]}"; do
+    echo "$entry" >> "$ENTRIES_FILE"
+  done
+}
+
+find_entry() {
+  local query="$1"
+  while IFS='|' read -r line_num name class; do
+    if [[ "$name" == "$query" ]]; then
+      echo "$line_num|$name|$class"
+      return 0
+    fi
+  done < <(list_entries)
+  # Try partial match
+  while IFS='|' read -r line_num name class; do
+    if [[ "$name" == *"$query"* ]]; then
+      echo "$line_num|$name|$class"
+      return 0
+    fi
+  done < <(list_entries)
+  return 1
+}
+
+add_entry() {
+  local name="$1" class="$2"
+  local entries_arr=()
+  read_entries entries_arr
+  entries_arr+=("$name|$class")
+  write_entries entries_arr
+}
+
+remove_entry_by_line() {
+  local target_line="$1"
+  local entries_arr=()
+  local all_lines
+  all_lines=$(<"$ENTRIES_FILE")
+  local line_num=0
+  entries_arr=()
+  while IFS= read -r line; do
+    line_num=$((line_num + 1))
+    [[ $line_num -eq "$target_line" || -z "$line" ]] && continue
+    entries_arr+=("$line")
+  done <<< "$all_lines"
+  write_entries entries_arr
+}
+
+replace_entry_by_line() {
+  local target_line="$1" new_text="$2"
+  local entries_arr=()
+  local all_lines
+  all_lines=$(<"$ENTRIES_FILE")
+  local line_num=0
+  entries_arr=()
+  while IFS= read -r line; do
+    line_num=$((line_num + 1))
+    if [[ $line_num -eq "$target_line" ]]; then
+      entries_arr+=("$new_text")
+    else
+      [[ -n "$line" ]] && entries_arr+=("$line")
+    fi
+  done <<< "$all_lines"
+  write_entries entries_arr
+}
+
+reorder_entry() {
+  local query="$1" direction="$2"
+  local entries_arr=()
+  read_entries entries_arr
+
+  local idx=-1
+  for i in "${!entries_arr[@]}"; do
+    local ename="${entries_arr[$i]%%|*}"
+    if [[ "$ename" == "$query" || "$ename" == *"$query"* ]]; then
+      idx=$i
+      break
+    fi
+  done
+  [[ $idx -eq -1 ]] && die "Entry '$query' not found."
+
+  local total=${#entries_arr[@]}
+
+  case "$direction" in
+    up)
+      [[ $idx -eq 0 ]] && die "Already at top."
+      local tmp="${entries_arr[$idx]}"
+      entries_arr[$idx]="${entries_arr[$((idx-1))]}"
+      entries_arr[$((idx-1))]="$tmp"
+      ;;
+    down)
+      [[ $idx -eq $((total-1)) ]] && die "Already at bottom."
+      local tmp="${entries_arr[$idx]}"
+      entries_arr[$idx]="${entries_arr[$((idx+1))]}"
+      entries_arr[$((idx+1))]="$tmp"
+      ;;
+    top)
+      local moving="${entries_arr[$idx]}"
+      unset 'entries_arr[$idx]'
+      entries_arr=("$moving" "${entries_arr[@]}")
+      ;;
+    bottom)
+      local moving="${entries_arr[$idx]}"
+      unset 'entries_arr[$idx]'
+      entries_arr+=("$moving")
+      ;;
+    *) die "Invalid direction: $direction. Use up/down/top/bottom." ;;
+  esac
+
+  write_entries entries_arr
+}
+
+entry_count() {
+  local count=0
+  while IFS='|' read -r line_num name class; do
+    ((count++))
+  done < <(list_entries)
+  echo "$count"
+}
+
+# ======== 40_CUSTOM GENERATION ========
+generate_40_custom() {
+  load_state
+  [[ -z "$FK_KERNEL" || -z "$FK_ROOT" ]] && return 1
+
+  local count
+  count=$(entry_count)
+
+  # Lines 1-2: shebang — exec tail skips them at runtime
+  echo '#!/bin/sh'
+  echo "exec tail -n +4 \$0"
+  echo ""
+
+  # Lines 4+: read by GRUB
+  echo "### BEGIN /etc/grub.d/40_custom ###"
+  echo "# Auto-generated by grub-fake-os on $(date '+%Y-%m-%d %H:%M:%S')"
+  echo "# Kernel: ${FK_KERNEL}"
+  echo "# Entries: ${count}"
+  echo ""
+
+  if [[ $count -eq 0 ]]; then
+    echo "# (no fake entries configured)"
+    echo "### END /etc/grub.d/40_custom ###"
+    return 0
+  fi
+
+  local boot_prefix=""
+  findmnt -n /boot >/dev/null 2>&1 || boot_prefix="/boot"
+
+  while IFS='|' read -r line_num name class; do
+    cat <<EOF
+menuentry "$name" --class ${class} {
+    load_video
+    insmod gzio
+    insmod part_gpt
+    insmod ext2
+    search --no-floppy --fs-uuid --set=root ${FK_ROOT}
+    linux ${boot_prefix}/vmlinuz-${FK_KERNEL} root=UUID=${FK_ROOT} ro rhgb quiet
+    initrd ${boot_prefix}/initramfs-${FK_KERNEL}.img
+}
+
+EOF
+  done < <(list_entries)
+
+  echo "### END /etc/grub.d/40_custom ###"
+  return 0
+}
+
+# ======== THEME SUPPORT ========
+get_theme_icons() {
+  local theme_dir=""
+  local theme_file
+  theme_file=$(sudo_it grep '^theme=' /boot/grub2/grub.cfg 2>/dev/null | head -1 | sed 's/^theme=//; s/"//g')
+  if [[ -n "$theme_file" ]]; then
+    theme_dir=$(dirname "$theme_file" 2>/dev/null)
+  fi
+  if [[ -z "$theme_dir" ]] || ! sudo_it test -d "$theme_dir" 2>/dev/null; then
+    theme_dir=$(sudo_it find /boot/grub2/themes -name 'theme.txt' -exec dirname {} \; 2>/dev/null | head -1)
+  fi
+  if [[ -z "$theme_dir" ]] || ! sudo_it test -d "$theme_dir" 2>/dev/null; then
+    return 1
+  fi
+  sudo_it find "$theme_dir" -name '*.png' -o -name '*.jpg' 2>/dev/null \
+    | sed 's/.*\///; s/\.[^.]*$//' | sort -u
+}
+
+get_active_theme_name() {
+  local theme_file
+  theme_file=$(sudo_it grep '^theme=' /boot/grub2/grub.cfg 2>/dev/null | head -1 | sed 's/^theme=//; s/"//g')
+  if [[ -n "$theme_file" ]]; then
+    basename "$(dirname "$theme_file")" 2>/dev/null
+  fi
+}
+
+# ======== CLASS PICKER ========
+pick_class() {
+  local icons=()
+  while IFS= read -r icon; do
+    icons+=("$icon")
+  done < <(get_theme_icons 2>/dev/null)
+
+  local cats=() cat_menu=() i=1
+  for cat_entry in "${CLASS_CATEGORIES[@]}"; do
+    cats+=("${cat_entry%%|*}")
+    cat_menu+=("$i" "${cat_entry%%|*}")
+    ((i++))
+  done
+  cat_menu+=("c" "Cancel")
+
+  local cat_choice
+  cat_choice=$(dialog --stdout --menu "Pick a category" 20 50 8 "${cat_menu[@]}") || return 1
+  [[ "$cat_choice" == "c" ]] && return 1
+
+  local idx=$((cat_choice - 1))
+  local cat="${cats[$idx]}"
+
+  local items=""
+  for ce in "${CLASS_CATEGORIES[@]}"; do
+    local cname="${ce%%|*}"
+    if [[ "$cname" == "$cat" ]]; then
+      items="${ce#*|}"
+      break
+    fi
+  done
+
+  IFS=',' read -ra items_arr <<< "$items"
+  local os_menu=() classes=()
+  for item in "${items_arr[@]}"; do
+    local cls="${item%%:*}"
+    local lbl="${item#*:}"
+    classes+=("$cls")
+    local has_icon=false
+    for ic in "${icons[@]}"; do
+      [[ "$ic" == "$cls" ]] && { has_icon=true; break; }
+    done
+    if $has_icon; then
+      os_menu+=("$cls" "$lbl")
+    else
+      os_menu+=("$cls" "$lbl (no icon)")
+    fi
+  done
+  os_menu+=("c" "Cancel")
+
+  local result
+  result=$(dialog --stdout --menu "$cat" 20 70 12 "${os_menu[@]}") || return 1
+  [[ "$result" == "c" ]] && return 1
+  echo "$result"
+}
+
+# ======== COMMAND HANDLERS ========
+cmd_add() {
+  local name="$1"
+  [[ -z "$name" ]] && die "Usage: grub-fake-os add <name>"
+
+  ensure_dirs
+  touch "$ENTRIES_FILE"
+
+  # Check for existing entry with same name
+  local existing
+  existing=$(find_entry "$name")
+  if [[ -n "$existing" ]]; then
+    die "Entry '$name' already exists."
+  fi
+
+  # Auto-update kernel
+  auto_update_kernel >&2
+
+  # Interactive class picker
+  local class
+  class=$(pick_class) || die "Cancelled."
+  [[ -z "$class" ]] && die "Cancelled."
+
+  add_entry "$name" "$class"
+
+  ok "Added '${name}'  ${DIM}(${class})${NC}"
+
+  if prompt_yes "Apply now?"; then
+    cmd_apply
+  fi
+}
+
+cmd_remove() {
+  local query="$1"
+  [[ -z "$query" ]] && die "Usage: grub-fake-os remove <name>"
+  ensure_dirs
+  [[ ! -f "$ENTRIES_FILE" ]] && die "No entries configured."
+
+  local entry
+  entry=$(find_entry "$query")
+  [[ -z "$entry" ]] && die "No entry matching '$query'."
+  IFS='|' read -r line_num name class <<< "$entry"
+
+  if ! prompt_yes "Remove '${name}' (${class})?"; then
+    info "Skipped."; return
+  fi
+
+  remove_entry_by_line "$line_num"
+  ok "Removed '${name}'"
+
+  if prompt_yes "Apply now?"; then
+    cmd_apply
+  fi
+}
+
+cmd_rename() {
+  local old_name="$1" new_name="$2"
+  [[ -z "$old_name" || -z "$new_name" ]] && die "Usage: grub-fake-os rename <old> <new>"
+  ensure_dirs
+  [[ ! -f "$ENTRIES_FILE" ]] && die "No entries configured."
+
+  local entry
+  entry=$(find_entry "$old_name")
+  [[ -z "$entry" ]] && die "No entry matching '$old_name'."
+  IFS='|' read -r line_num name class <<< "$entry"
+
+  replace_entry_by_line "$line_num" "${new_name}|${class}"
+  ok "Renamed '${name}' → '${new_name}'"
+
+  if prompt_yes "Apply now?"; then
+    cmd_apply
+  fi
+}
+
+cmd_reorder() {
+  local name="$1" direction="$2"
+  [[ -z "$name" || -z "$direction" ]] && die "Usage: grub-fake-os reorder <name> <up|down|top|bottom>"
+  ensure_dirs
+  [[ ! -f "$ENTRIES_FILE" ]] && die "No entries configured."
+
+  reorder_entry "$name" "$direction"
+  ok "Moved '${name}' → ${direction}"
+
+  if prompt_yes "Apply now?"; then
+    cmd_apply
+  fi
+}
+
+cmd_list() {
+  ensure_dirs
+  load_state
+  local count=0
+  echo -e "\n${BOLD}${CYAN}  Fake OS Entries${NC}"
+  echo -e "  ${DIM}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+  while IFS='|' read -r line_num name class; do
+    count=$((count + 1))
+    local padded
+    printf -v padded "%4s" "$count"
+    echo -e "  ${GREEN}${padded}${NC}  ${BOLD}${name}${NC}  ${DIM}(${class})${NC}"
+  done < <(list_entries)
+  if [[ $count -eq 0 ]]; then
+    echo -e "  ${DIM}no entries yet — add some with${NC}"
+    echo -e "  ${DIM}  grub-fake-os add \"Arch Linux (btw)\"${NC}"
+  else
+    echo -e "  ${DIM}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    if [[ $count -eq 1 ]]; then
+      echo -e "  ${BOLD}1${NC} entry"
+    else
+      echo -e "  ${BOLD}${count}${NC} entries"
+    fi
+  fi
+  echo ""
+}
+
+cmd_status() {
+  ensure_dirs
+  load_state
+
+  local count
+  count=$(entry_count)
+
+  echo -e "\n${BOLD}${CYAN}  grub-fake-os Status${NC}"
+  echo -e "  ${DIM}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+
+  if [[ -n "$FK_KERNEL" ]]; then
+    echo -e "  ${BOLD}Kernel:${NC}    $FK_KERNEL"
+    echo -e "  ${BOLD}Root UUID:${NC} $FK_ROOT"
+    local updated_fmt
+    updated_fmt=$(date -d "@${FK_UPDATED:-0}" '+%Y-%m-%d %H:%M' 2>/dev/null)
+    echo -e "  ${BOLD}Snapshot:${NC}  ${updated_fmt:-never}"
+  else
+    echo -e "  ${YELLOW}No kernel snapshot.${NC}"
+  fi
+
+  if [[ $count -gt 0 ]]; then
+    echo -e "  ${BOLD}Entries:${NC}   $count"
+  else
+    echo -e "  ${BOLD}Entries:${NC}   ${DIM}none${NC}"
+  fi
+
+  # Staleness check
+  local detected
+  if detected=$(detect_kernel 2>/dev/null); then
+    local kv
+    kv=$(echo "$detected" | grep '^kernel_version=' | cut -d= -f2)
+    if [[ -n "$FK_KERNEL" && "$kv" != "$FK_KERNEL" ]]; then
+      echo -e "  ${YELLOW}⚠  Kernel has changed (live: $kv)${NC}"
+      echo -e "     ${DIM}Run 'grub-fake-os update && grub-fake-os apply'${NC}"
+    elif [[ -n "$FK_KERNEL" ]]; then
+      echo -e "  ${GREEN}✓  Kernel is current${NC}"
+    fi
+  fi
+
+  detect_grub_main 2>/dev/null
+  echo -e "  ${BOLD}GRUB cfg:${NC}   ${GRUB_MAIN:-not found}"
+  echo -e "  ${DIM}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+  echo ""
+}
+
+cmd_apply() {
+  ensure_dirs
+  auto_update_kernel
+  load_state
+
+  [[ -z "$FK_KERNEL" || -z "$FK_ROOT" ]] && die "No kernel state — add an entry first."
+
+  local count
+  count=$(entry_count)
+
+  # Generate config
+  local generated
+  generated=$(generate_40_custom) || die "Failed to generate GRUB config."
+
+  # Write temp file
+  local tmp_file
+  tmp_file=$(mktemp /tmp/grub-fake-os-XXXXXX)
+  echo "$generated" > "$tmp_file"
+
+  if $DRY_RUN; then
+    echo -e "\n${YELLOW}${BOLD}-- DRY RUN --${NC} ${DIM}would write to ${GRUB_CUSTOM}${NC}\n"
+    cat "$tmp_file"
+    rm -f "$tmp_file"
+    return
+  fi
+
+  # Backup current
+  local backup_file="${BACKUPS_DIR}/40_custom.$(date +%Y%m%d-%H%M%S)"
+  if [[ -f "$GRUB_CUSTOM" ]]; then
+    cp "$GRUB_CUSTOM" "$backup_file" 2>/dev/null
+  fi
+
+  # Write via sudo
+  sudo_it cp "$tmp_file" "$GRUB_CUSTOM" 2>/dev/null || {
+    rm -f "$tmp_file"
+    die "Failed to write $GRUB_CUSTOM"
+  }
+  rm -f "$tmp_file"
+
+  # Detect GRUB main config
+  detect_grub_main || die "Cannot find grub.cfg. Try running 'sudo grub2-mkconfig' manually."
+
+  ok "Written to $GRUB_CUSTOM"
+  info "Running grub2-mkconfig..."
+
+  if sudo_it grub2-mkconfig -o "$GRUB_MAIN"; then
+    ok "GRUB configuration updated."
+    [[ -n "${backup_file:-}" ]] && ok "Backup saved to ${DIM}$backup_file${NC}"
+    echo ""
+    cmd_list
+  else
+    die "grub2-mkconfig failed. Restoring backup..."
+    [[ -f "${backup_file:-}" ]] && sudo_it cp "$backup_file" "$GRUB_CUSTOM"
+  fi
+}
+
+cmd_nuke() {
+  local count
+  count=$(entry_count)
+
+  if [[ $count -eq 0 ]]; then
+    echo -e "  ${DIM}Nothing to nuke.${NC}"
+    return
+  fi
+
+  warn "This will DELETE all ${count} entries."
+  warn "Your real Fedora boot entry is NOT affected."
+  echo -en "${BOLD}${RED}Type 'yes' to confirm:${NC} "
+  local resp
+  read -r resp
+  [[ "$resp" != "yes" ]] && { info "Nuke aborted."; return; }
+
+  # Clear entries file
+  > "$ENTRIES_FILE"
+  ok "All entries deleted from ${DIM}$ENTRIES_FILE${NC}"
+
+  # Reset 40_custom to clean state
+  local tmp_file
+  tmp_file=$(mktemp /tmp/grub-fake-os-XXXXXX)
+  cat > "$tmp_file" <<'EOF'
+#!/bin/sh
+exec tail -n +4 $0
+# Empty — restored by grub-fake-os nuke
+EOF
+  sudo_it cp "$tmp_file" "$GRUB_CUSTOM" 2>/dev/null
+  rm -f "$tmp_file"
+
+  if prompt_yes "Run grub2-mkconfig to apply clean state?"; then
+    detect_grub_main
+    sudo_it grub2-mkconfig -o "$GRUB_MAIN"
+  fi
+
+  ok "All fake entries removed."
+}
+
+cmd_export() {
+  local file="$1"
+  ensure_dirs
+  load_state
+
+  local count
+  count=$(entry_count)
+
+  # Build JSON manually (no deps needed)
+  local json="{\n"
+  json+="  \"kernel\": \"$FK_KERNEL\",\n"
+  json+="  \"root\": \"$FK_ROOT\",\n"
+  json+="  \"updated\": ${FK_UPDATED:-0},\n"
+  json+="  \"count\": $count,\n"
+  json+="  \"entries\": [\n"
+
+  local first=true
+  while IFS='|' read -r line_num name class; do
+    $first || json+=",\n"
+    first=false
+    local safe_name safe_class
+    safe_name=$(echo "$name"  | sed 's/"/\\"/g')
+    safe_class=$(echo "$class" | sed 's/"/\\"/g')
+    json+="    { \"name\": \"$safe_name\", \"class\": \"$safe_class\" }"
+  done < <(list_entries)
+
+  json+="\n  ]\n}"
+
+  if [[ -n "$file" ]]; then
+    echo -e "$json" > "$file"
+    if [[ $count -eq 1 ]]; then
+      ok "Exported 1 entry to ${DIM}$file${NC}"
+    else
+      ok "Exported ${count} entries to ${DIM}$file${NC}"
+    fi
+  else
+    echo -e "$json"
+  fi
+}
+
+cmd_import() {
+  local file="$1"
+  [[ -z "$file" ]] && die "Usage: grub-fake-os import <file.json>"
+  [[ ! -f "$file" ]] && die "Not found: $file"
+
+  ensure_dirs
+  touch "$ENTRIES_FILE"
+
+  local content
+  content=$(<"$file")
+
+  # Extract JSON entries using line-based parsing (no jq needed)
+  local in_entries=false
+  local name="" class=""
+  local imported=0
+
+  while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "$line" ]] && continue
+
+    if echo "$line" | grep -q '"entries"'; then
+      in_entries=true
+      continue
+    fi
+
+    if $in_entries; then
+      echo "$line" | grep -q '\]' && in_entries=false && continue
+
+      # Extract name and class from lines like: "name": "...", "class": "..."
+      if echo "$line" | grep -q '"name"'; then
+        name=$(echo "$line" | sed 's/.*"name":[[:space:]]*"\([^"]*\)".*/\1/')
+      fi
+      if echo "$line" | grep -q '"class"'; then
+        class=$(echo "$line" | sed 's/.*"class":[[:space:]]*"\([^"]*\)".*/\1/')
+      fi
+
+      # End of entry object
+      if echo "$line" | grep -q '}' && [[ -n "$name" && -n "$class" ]]; then
+        # Check for duplicate
+        local existing
+        existing=$(find_entry "$name")
+        if [[ -z "$existing" ]]; then
+          add_entry "$name" "$class"
+          ((imported++))
+        fi
+        name=""; class=""
+      fi
+    fi
+  done <<< "$content"
+
+  if [[ $imported -eq 0 ]]; then
+    warn "No new entries imported (they may already exist)."
+    return
+  fi
+
+  if [[ $imported -eq 1 ]]; then
+    ok "Imported 1 entry from ${DIM}$file${NC}"
+  else
+    ok "Imported ${imported} entries from ${DIM}$file${NC}"
+  fi
+  if prompt_yes "Apply now?"; then
+    cmd_apply
+  fi
+}
+
+cmd_doctor() {
+  echo -e "\n${BOLD}${CYAN}  grub-fake-os Doctor${NC}"
+  echo -e "  ${DIM}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+
+  # Distribution
+  if [[ -f /etc/fedora-release ]]; then
+    ok "Fedora: $(cat /etc/fedora-release)"
+  elif [[ -f /etc/os-release ]]; then
+    local distro
+    distro=$(grep '^PRETTY_NAME=' /etc/os-release | cut -d= -f2 | tr -d '"')
+    warn "${distro} — designed for Fedora, but should work on most GRUB2 systems."
+  else
+    warn "Unknown distro — assuming GRUB2."
+  fi
+
+  # grubby
+  if command -v grubby &>/dev/null; then
+    ok "grubby: available"
+  else
+    die "grubby not found. Is this Fedora with GRUB2?"
+  fi
+
+  # Kernel detection
+  if detected=$(detect_kernel 2>/dev/null); then
+    local kv
+    kv=$(echo "$detected" | grep '^kernel_version=' | cut -d= -f2)
+    ok "Kernel: $kv"
+  else
+    die "Cannot detect kernel — try 'sudo grubby --info=DEFAULT' manually."
+  fi
+
+  # sudo
+  if command -v sudo &>/dev/null; then
+    ok "sudo: available"
+  else
+    warn "sudo not found — run script as root directly."
+  fi
+
+  # GRUB custom
+  if [[ -f "$GRUB_CUSTOM" ]]; then
+    ok "$GRUB_CUSTOM: exists"
+    if [[ ! -r "$GRUB_CUSTOM" ]]; then
+      warn "$GRUB_CUSTOM not readable (will need sudo to write)"
+    fi
+  else
+    warn "$GRUB_CUSTOM: not found (will be created on first apply)"
+  fi
+
+  # GRUB main
+  detect_grub_main
+  if [[ -n "$GRUB_MAIN" ]]; then
+    ok "GRUB config: $GRUB_MAIN"
+  else
+    warn "Cannot find grub.cfg — check /boot/grub*"
+  fi
+
+  # GRUB theme
+  local active_theme
+  active_theme=$(get_active_theme_name)
+  if [[ -n "$active_theme" ]]; then
+    ok "Active theme: ${active_theme}"
+    local icon_count
+    icon_count=$(get_theme_icons 2>/dev/null | wc -l)
+    echo -e "     ${DIM}${icon_count} icon classes available${NC}"
+  else
+    warn "No GRUB theme detected"
+  fi
+
+  # Config dir
+  ensure_dirs
+  ok "Config: $CONFIG_DIR"
+
+  # Entries
+  local count
+  count=$(entry_count)
+  echo -e "  ${DIM}Entries: $count${NC}"
+
+  # Stale check
+  if [[ $count -gt 0 ]]; then
+    load_state
+    if detected=$(detect_kernel 2>/dev/null); then
+      local kv
+      kv=$(echo "$detected" | grep '^kernel_version=' | cut -d= -f2)
+      if [[ -n "$FK_KERNEL" && "$kv" != "$FK_KERNEL" ]]; then
+        local plural="entries"
+        [[ $count -eq 1 ]] && plural="entry"
+        echo -e "  ${YELLOW}⚠  ${count} ${plural} point to old kernel (${FK_KERNEL})${NC}"
+        echo -e "     ${DIM}Run 'grub-fake-os update && grub-fake-os apply'${NC}"
+      else
+        echo -e "  ${GREEN}✓  Entries current${NC}"
+      fi
+    fi
+  fi
+
+  echo -e "  ${DIM}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+  echo ""
+}
+
+cmd_themes() {
+  echo -e "\n${BOLD}${CYAN}  Installed GRUB Themes${NC}"
+  echo -e "  ${DIM}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+
+  local theme_dirs
+  theme_dirs=$(sudo_it find /boot/grub2/themes -maxdepth 2 -name 'theme.txt' -exec dirname {} \; 2>/dev/null | sort)
+
+  if [[ -z "$theme_dirs" ]]; then
+    echo -e "  ${YELLOW}No themes found in /boot/grub2/themes/${NC}"
+    echo ""
+    return
+  fi
+
+  local active
+  active=$(get_active_theme_name)
+
+  while IFS= read -r d; do
+    local name
+    name=$(basename "$d")
+    if [[ "$name" == "$active" ]]; then
+      echo -e "  ${GREEN}▶ ${BOLD}${name}${NC}  ${GREEN}(active)${NC}"
+    else
+      echo -e "  ${BOLD}${name}${NC}"
+    fi
+
+    local icons
+    icons=$(sudo_it find "$d" -name '*.png' -o -name '*.jpg' 2>/dev/null \
+      | sed 's/.*\///; s/\.[^.]*$//' | sort -u)
+    if [[ -n "$icons" ]]; then
+      echo -e "     ${DIM}Icons:${NC}"
+      echo "$icons" | fold -w 70 | sed 's/^/       /'
+      local count
+      count=$(echo "$icons" | wc -l)
+      echo -e "     ${DIM}(${count} icon classes)${NC}"
+    else
+      echo -e "     ${YELLOW}no icon files found${NC}"
+    fi
+    echo ""
+  done <<< "$theme_dirs"
+}
+
+cmd_help() {
+  echo -e "${BOLD}grub-fake-os${NC} ${DIM}- manage fake GRUB entries that all boot Fedora${NC}"
+  echo ""
+  echo -e "  ${BOLD}Usage:${NC}"
+  echo -e "    grub-fake-os ${GREEN}add${NC}      ${DIM}<name>${NC}       Add a fake OS entry (interactive class picker)"
+  echo -e "    grub-fake-os ${GREEN}remove${NC}   ${DIM}<name>${NC}       Remove an entry"
+  echo -e "    grub-fake-os ${GREEN}rename${NC}   ${DIM}<old> <new>${NC}  Rename an entry"
+  echo -e "    grub-fake-os ${GREEN}reorder${NC}  ${DIM}<name> <dir>${NC} Move entry up/down/top/bottom"
+  echo -e "    grub-fake-os ${GREEN}list${NC}                          Show all entries"
+  echo -e "    grub-fake-os ${GREEN}status${NC}                        Show kernel, entries, staleness"
+  echo -e "    grub-fake-os ${GREEN}apply${NC}                         Write 40_custom + grub2-mkconfig"
+  echo -e "    grub-fake-os ${GREEN}update${NC}                        Refresh kernel snapshot"
+  echo -e "    grub-fake-os ${GREEN}export${NC}   ${DIM}[file]${NC}         Export entries as JSON"
+  echo -e "    grub-fake-os ${GREEN}import${NC}   ${DIM}<file>${NC}         Import entries from JSON"
+  echo -e "    grub-fake-os ${GREEN}nuke${NC}                          Delete all entries, clean up"
+  echo -e "    grub-fake-os ${GREEN}doctor${NC}                        System check"
+  echo -e "    grub-fake-os ${GREEN}themes${NC}                        List theme icons"
+  echo -e ""
+  echo -e "  ${BOLD}Options:${NC}"
+  echo -e "    --dry-run    Preview changes without writing"
+  echo -e ""
+  echo -e "  ${BOLD}Examples:${NC}"
+  echo -e "    grub-fake-os add \"Arch Linux (btw)\""
+  echo -e "    grub-fake-os add \"Windows 11 (definitely real)\""
+  echo -e "    grub-fake-os reorder \"Arch\" top"
+  echo -e "    grub-fake-os apply"
+  echo -e "    grub-fake-os --dry-run apply"
+}
+
+# ======== MAIN ========
+DRY_RUN=false
+COMMAND=""
+COMMAND_ARGS=()
+
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) DRY_RUN=true ;;
+    --help|-h) cmd_help; exit 0 ;;
+    *)
+      if [[ -z "$COMMAND" ]]; then
+        COMMAND="$arg"
+      else
+        COMMAND_ARGS+=("$arg")
+      fi
+      ;;
+  esac
+done
+
+case "$COMMAND" in
+  add|a)        cmd_add "${COMMAND_ARGS[@]}" ;;
+  remove|rm|del) cmd_remove "${COMMAND_ARGS[@]}" ;;
+  rename|rn|mv)  cmd_rename "${COMMAND_ARGS[@]}" ;;
+  reorder|ro|mv) cmd_reorder "${COMMAND_ARGS[@]}" ;;
+  list|l|ls)     cmd_list ;;
+  status|s|st)   cmd_status ;;
+  apply|ap)      cmd_apply ;;
+  update|up|u)   ensure_dirs; auto_update_kernel; ok "Kernel snapshot updated." ;;
+  export|ex)     cmd_export "${COMMAND_ARGS[@]}" ;;
+  import|im)     cmd_import "${COMMAND_ARGS[@]}" ;;
+  nuke)          cmd_nuke ;;
+  doctor|dr|check) cmd_doctor ;;
+  themes|th)       cmd_themes ;;
+  help|--help|-h) cmd_help ;;
+  *) cmd_help; exit 1 ;;
+esac

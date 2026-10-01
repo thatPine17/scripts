@@ -1,0 +1,57 @@
+#!/bin/bash
+# hexecute-dispatch: route action ID to appropriate execution
+# Usage: hexecute-dispatch <action-id>
+
+set -euo pipefail
+
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/hexecute"
+ACTIONS_FILE="$CONFIG_DIR/actions.json"
+ID="${1:-}"
+
+if [ -z "$ID" ]; then
+    echo "Usage: hexecute-dispatch <action-id>" >&2
+    exit 1
+fi
+
+if [ ! -f "$ACTIONS_FILE" ]; then
+    echo "hexecute-dispatch: $ACTIONS_FILE not found" >&2
+    exit 1
+fi
+
+# Parse action with python3
+read -r TYPE VALUE <<< "$(python3 -c "
+import json, sys, os
+path = os.path.expanduser('$ACTIONS_FILE')
+with open(path) as f:
+    actions = json.load(f)
+if '$ID' not in actions:
+    print(f'unknown:unknown', end='')
+    sys.exit(1)
+a = actions['$ID']
+print(f\"{a['type']} {a['value']}\", end='')
+")" || {
+    echo "hexecute-dispatch: unknown action '$ID'" >&2
+    exit 1
+}
+
+case "$TYPE" in
+    command)
+        exec sh -c "$VALUE"
+        ;;
+    flatpak)
+        exec flatpak run "$VALUE"
+        ;;
+    key)
+        exec sendkey "$VALUE"
+        ;;
+    script)
+        exec "$VALUE"
+        ;;
+    app|pwa)
+        exec gtk-launch "$VALUE"
+        ;;
+    *)
+        echo "hexecute-dispatch: unknown type '$TYPE' for action '$ID'" >&2
+        exit 1
+        ;;
+esac

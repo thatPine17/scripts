@@ -1,0 +1,46 @@
+# Whitelist gitignore: ignore everything, then explicitly allow tracked files.
+
+# 1. Ignore everything
+*
+
+# 2. Re-include directories so git can traverse into them
+!*/
+
+# 3. Track this file itself
+!.gitignore
+!README.md
+
+# 4. Explicitly allowed scripts
+!auto-scrcpy.sh
+!commands.sh
+!cursor_overlay.py
+!grub-fake-os
+!grub_switcher.sh
+!list_scripts
+!migrate.sh
+!moonlight.sh
+!review_sessions.sh
+!second_cursor.py
+!ssh_phone.sh
+!toggle_focus.sh
+!todo-open
+!transcribe_videos
+!video-compress.sh
+!voxtype-tray.sh
+!vs-backup.py
+
+# bin/
+!bin/hexecute-dispatch
+!bin/localsend
+!bin/sendkey
+!bin/slack
+
+# todo/
+!todo/todo
+!todo/todo.py
+
+# 5. Explicitly excluded (third-party clones / nested repos)
+minegrub-theme/
+minegrub-world-sel-theme/
+double-minegrub-menu/
+
