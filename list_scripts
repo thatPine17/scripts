@@ -12,6 +12,11 @@ INFO = {
         "desc": "Automatically launches scrcpy (screen mirroring) when an Android device is connected via USB.",
         "type": "background"
     },
+    "scrcpy-wifi.sh": {
+        "usage": "scrcpy-wifi.sh [scrcpy args]",
+        "desc": "Mirrors the phone with scrcpy over Wi-Fi/Tailscale. Scans host 'phone' for the Wireless debugging port, connects via adb, then launches scrcpy.",
+        "type": "command"
+    },
     "review_sessions.sh": {
         "usage": "review_sessions.sh",
         "desc": "Queries your local OpenCode database and resumes active project sessions.",

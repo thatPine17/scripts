@@ -20,6 +20,7 @@
 !migrate.sh
 !moonlight.sh
 !review_sessions.sh
+!scrcpy-wifi.sh
 !second_cursor.py
 !ssh_phone.sh
 !toggle_focus.sh

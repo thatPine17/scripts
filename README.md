@@ -22,6 +22,7 @@ A collection of personal Linux scripts (KDE Plasma + Wayland). Run
 | `ssh_phone.sh` | Wake phone, toggle SSH via MacroDroid webhook, then connect. |
 | `moonlight.sh` | Wake the old laptop via WoL and launch Moonlight streaming. |
 | `auto-scrcpy.sh` | Auto-launch `scrcpy` when an Android device connects via USB. |
+| `scrcpy-wifi.sh` | Mirror the phone with `scrcpy` over Wi-Fi/Tailscale (no USB). Finds the Wireless debugging port by scanning host `phone`. Needs Wireless debugging on and paired once; if the phone is off Tailscale/Wi-Fi it just fails with a hint. Default bitrate 8M (`BITRATE=24M scrcpy-wifi.sh` to override). |
 | `todo-open` | Open the to-do list. |
 
 ## Background daemons
