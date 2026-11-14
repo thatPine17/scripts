@@ -47,6 +47,11 @@ INFO = {
         "desc": "Background daemon that automatically creates compressed backups of Vintage Story saves when playing.",
         "type": "background"
     },
+    "focus.py": {
+        "usage": "focus start 90m | stop | status | install",
+        "desc": "Focus mode: blocks Discord/TETR.IO/Steam web in /etc/hosts and kills Steam, Steam games, WebCord, TETR.IO and r2modman until the timer ends. Needs the focus.service daemon (focus install).",
+        "type": "command"
+    },
     "list_scripts": {
         "usage": "list_scripts",
         "desc": "Displays this menu listing all your custom scripts and what they do.",

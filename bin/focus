@@ -1,0 +1,3 @@
+#!/bin/bash
+# Focus mode CLI (see ~/scripts/focus.py)
+exec /usr/bin/python3 /home/Yehia/scripts/focus.py "$@"

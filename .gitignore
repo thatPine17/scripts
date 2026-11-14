@@ -14,6 +14,8 @@
 !auto-scrcpy.sh
 !commands.sh
 !cursor_overlay.py
+!focus.py
+!focus.service
 !grub-fake-os
 !grub_switcher.sh
 !list_scripts
@@ -31,6 +33,7 @@
 !vs-backup.py
 
 # bin/
+!bin/focus
 !bin/hexecute-dispatch
 !bin/localsend
 !bin/sendkey
