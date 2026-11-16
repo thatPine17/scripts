@@ -6,8 +6,10 @@
 #
 # Usage: scrcpy-wifi.sh [extra scrcpy args]
 # Env:   PHONE_HOST (default: phone)   BITRATE (default: 8M)
+#        FIXED_PORT (default: 5555, set up by phone/adb-5555.sh at boot)
 
 HOST="${PHONE_HOST:-phone}"
+FIXED_PORT="${FIXED_PORT:-5555}"
 BITRATE="${BITRATE:-8M}"
 
 # Echo the serial of an already-connected, usable device for $HOST.
@@ -36,6 +38,12 @@ adb devices | awk -v h="$HOST:" 'index($1, h) == 1 && $2 != "device" {print $1}'
 
 serial=$(connected_serial)
 if [ -z "$serial" ]; then
+    # Fast path: phone/adb-5555.sh switches adbd to a fixed port after boot.
+    timeout 5 adb connect "$HOST:$FIXED_PORT" >/dev/null 2>&1
+    serial=$(connected_serial)
+fi
+if [ -z "$serial" ]; then
+    echo "ℹ️  $HOST:$FIXED_PORT not available, falling back to port scan."
     if ! find_and_connect; then
         echo "❌ Couldn't connect to $HOST."
         echo "   Check: phone online in Tailscale, Wireless debugging ON, phone paired."

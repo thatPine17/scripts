@@ -22,7 +22,7 @@ A collection of personal Linux scripts (KDE Plasma + Wayland). Run
 | `ssh_phone.sh` | Wake phone, toggle SSH via MacroDroid webhook, then connect. |
 | `moonlight.sh` | Wake the old laptop via WoL and launch Moonlight streaming. |
 | `auto-scrcpy.sh` | Auto-launch `scrcpy` when an Android device connects via USB. |
-| `scrcpy-wifi.sh` | Mirror the phone with `scrcpy` over Wi-Fi/Tailscale (no USB). Finds the Wireless debugging port by scanning host `phone`. Needs Wireless debugging on and paired once; if the phone is off Tailscale/Wi-Fi it just fails with a hint. Default bitrate 8M (`BITRATE=24M scrcpy-wifi.sh` to override). |
+| `scrcpy-wifi.sh` | Mirror the phone with `scrcpy` over Wi-Fi/Tailscale (no USB). Tries the fixed port `phone:5555` first (set up at phone boot by `phone/adb-5555.sh`, see [Phone adb on port 5555](#phone-adb-on-port-5555)); if that fails it falls back to scanning `phone` for the random Wireless debugging port. Default bitrate 8M (`BITRATE=24M scrcpy-wifi.sh` to override). |
 | `todo-open` | Open the to-do list. |
 | `focus.py` (`bin/focus`) | Focus mode. `focus start 90m` blocks distracting sites and kills distracting apps until the timer ends; `focus stop` ends it immediately. See [Focus mode](#focus-mode). |
 
@@ -34,6 +34,48 @@ A collection of personal Linux scripts (KDE Plasma + Wayland). Run
 | `cursor_overlay.py` | Qt overlay rendering the second cursor. |
 | `vs-backup.py` | Vintage Story auto-backup daemon (compressed, periodic, retention). |
 | `review_sessions.sh` | Query the local OpenCode DB and resume active project sessions. |
+
+## Phone adb on port 5555
+
+Wireless debugging picks a new random port every time it is toggled, and the
+port can't be found reliably by scanning over Tailscale (the scan drops the
+reply). So the phone switches adbd to the fixed port 5555 itself after every boot,
+and `scrcpy-wifi.sh` just connects to `phone:5555`.
+
+How it works:
+
+1. MacroDroid boot macro: turn on Wireless debugging, then run the
+   Termux:Tasker action `adb-5555.sh`, then start Shizuku (in that order, because
+   `adb tcpip` restarts adbd).
+2. `phone/adb-5555.sh` (copy to `~/.termux/tasker/` on the phone, `chmod +x`)
+   scans loopback for the Wireless debugging port, connects to the phone's own
+   adbd with Termux's adb, runs `adb tcpip 5555`, and exits. Log:
+   `~/adb-5555.log` on the phone.
+
+One-time phone setup: Termux:Tasker (same source as Termux), `pkg install
+android-tools nmap`, `allow-external-apps=true` in `~/.termux/termux.properties`,
+and pair Termux's adb once (`adb pair localhost:<pairport> <code>` from the
+"Pair device with pairing code" dialog). Deploy script updates with:
+`ssh phone 'cat > ~/.termux/tasker/adb-5555.sh' < ~/scripts/phone/adb-5555.sh`
+(`scp` doesn't work, Termux has no sftp server).
+
+Known issues and drawbacks:
+
+- Port 5555 stays open on every network the phone joins until the next reboot.
+  Any computer already authorised has full control, and anyone can trigger an
+  "Allow USB debugging?" prompt: never accept one you didn't start.
+- Wireless debugging only starts on Wi-Fi, so after a reboot the phone needs Wi-Fi
+  once before 5555 appears. Until then `scrcpy-wifi.sh` falls back to the (slow,
+  unreliable) port scan.
+- Termux's adb has no mDNS support, so the script finds the port by scanning
+  loopback and tries each open port (the pairing service is also open while the
+  pairing dialog is showing).
+- If `adb` in Termux fails with a protobuf "cannot locate symbol" error, the
+  Termux packages are partially upgraded: run `pkg update && pkg upgrade`.
+- The Termux package upgrade restarts/kills `sshd`; restart it from MacroDroid
+  (`ssh_phone.sh` toggle).
+- Whether Shizuku survives the adbd restart is only guaranteed by the macro order
+  above; if it breaks, add a "restart Shizuku" step after the Termux action.
 
 ## Focus mode
 

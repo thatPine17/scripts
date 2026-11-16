@@ -14,7 +14,7 @@ INFO = {
     },
     "scrcpy-wifi.sh": {
         "usage": "scrcpy-wifi.sh [scrcpy args]",
-        "desc": "Mirrors the phone with scrcpy over Wi-Fi/Tailscale. Scans host 'phone' for the Wireless debugging port, connects via adb, then launches scrcpy.",
+        "desc": "Mirrors the phone with scrcpy over Wi-Fi/Tailscale. Connects to 'phone:5555' (set up at phone boot by phone/adb-5555.sh), falling back to scanning for the Wireless debugging port, then launches scrcpy.",
         "type": "command"
     },
     "review_sessions.sh": {
