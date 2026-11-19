@@ -7,6 +7,11 @@ SCRIPTS_DIR = os.path.expanduser("~/scripts")
 
 # Database of your custom scripts
 INFO = {
+    "voxtype-record.sh": {
+        "usage": "voxtype-record.sh [toggle|start|stop|retry|status]",
+        "desc": "Crash-safe voice-to-text on Alt+D. Records to /tmp/voxtype-recordings, transcribes with voxtype, pastes, and deletes the audio only on success. 'retry' re-processes leftovers.",
+        "type": "command"
+    },
     "auto-scrcpy.sh": {
         "usage": "auto-scrcpy.sh",
         "desc": "Automatically launches scrcpy (screen mirroring) when an Android device is connected via USB.",

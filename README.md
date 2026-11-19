@@ -24,6 +24,7 @@ A collection of personal Linux scripts (KDE Plasma + Wayland). Run
 | `auto-scrcpy.sh` | Auto-launch `scrcpy` when an Android device connects via USB. |
 | `scrcpy-wifi.sh` | Mirror the phone with `scrcpy` over Wi-Fi/Tailscale (no USB). Tries the fixed port `phone:5555` first (set up at phone boot by `phone/adb-5555.sh`, see [Phone adb on port 5555](#phone-adb-on-port-5555)); if that fails it falls back to scanning `phone` for the random Wireless debugging port. Default bitrate 8M (`BITRATE=24M scrcpy-wifi.sh` to override). |
 | `todo-open` | Open the to-do list. |
+| `voxtype-record.sh` | Crash-safe voice-to-text bound to Alt+D. Records to `/tmp`, transcribes with `voxtype transcribe`, pastes, deletes the audio only on success. See [Voice-to-text](#voice-to-text-voxtype-recordsh). |
 | `focus.py` (`bin/focus`) | Focus mode. `focus start 90m` blocks distracting sites and kills distracting apps until the timer ends; `focus stop` ends it immediately. See [Focus mode](#focus-mode). |
 
 ## Background daemons
@@ -137,3 +138,42 @@ second, while a session is active, the daemon:
 | `sendkey` | `ydotool` key sender used by `hexecute-dispatch`. |
 | `localsend` | Flatpak launcher for LocalSend. |
 | `slack` | Flatpak launcher for Slack (fixes Wayland env). |
+
+## Voice-to-text (voxtype-record.sh)
+
+Replacement for `voxtype record toggle` on **Alt+D** (KDE shortcut tied to
+`~/.local/share/applications/net.local.voxtype.desktop`, which now launches
+`voxtype-record.sh toggle`).
+
+Why it exists: the voxtype daemon holds a recording only in RAM, so if it
+crashed mid-transcription the whole recording was lost. This script writes
+audio to disk first.
+
+Flow: Alt+D starts `pw-record` (16 kHz mono WAV) into
+`/tmp/voxtype-recordings/rec-<timestamp>.wav`. Alt+D again (or the 5 minute
+limit, `MAX_SECS` in the script) stops it, runs `voxtype -q transcribe`, copies
+the text to the clipboard, pastes with Ctrl+V via `ydotool`, and **deletes the
+WAV only if transcription exited 0 and produced text**. Otherwise the WAV is
+kept and a notification names the file.
+
+Commands: `voxtype-record.sh [toggle|start|stop|retry|status]`. `retry`
+re-transcribes any leftover recordings; `status` lists them.
+
+Files in `/tmp/voxtype-recordings/`: `last-transcript.txt` (most recent text),
+`failures.log` (why a recording was kept).
+
+Known limitations:
+- `/tmp` is a tmpfs: leftover recordings are lost on reboot. Run `retry` first.
+- Paste uses Ctrl+V; terminals that need Ctrl+Shift+V will not paste (the text
+  is still on the clipboard and in `last-transcript.txt`).
+- The transcript is left on the clipboard, replacing whatever was there.
+- Transcription starts only after you stop (the script does not stream), and
+  `voxtype transcribe` reloads the model each time (a few seconds of overhead).
+- The voxtype daemon is no longer used for Alt+D; its tray indicator will not
+  reflect this script's recording state.
+- Speed: `voxtype transcribe` must run on the NVIDIA GPU (Vulkan). If
+  `VOXTYPE_VULKAN_DEVICE=nvidia` is set in the environment together with
+  `gpu_device = 1` in `~/.config/voxtype/config.toml`, it silently falls back
+  to the CPU and is roughly 6x slower (about real-time). The systemd service
+  `voxtype.service` currently sets that variable; this script runs in the
+  desktop session, where it is unset.
