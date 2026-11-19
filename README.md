@@ -152,18 +152,28 @@ audio to disk first.
 Flow: Alt+D starts `pw-record` (16 kHz mono WAV) into
 `/tmp/voxtype-recordings/rec-<timestamp>.wav`. Alt+D again (or the 5 minute
 limit, `MAX_SECS` in the script) stops it, runs `voxtype -q transcribe`, copies
-the text to the clipboard, pastes with Ctrl+V via `ydotool`, and **deletes the
-WAV only if transcription exited 0 and produced text**. Otherwise the WAV is
-kept and a notification names the file.
+the text to the clipboard and pastes with Ctrl+V via `ydotool`. If
+transcription exited 0 and produced text, the WAV moves to
+`/tmp/voxtype-recordings/done/` and is deleted after 24 hours (`KEEP_HOURS`),
+in case the transcript was garbage. Otherwise the WAV stays in
+`/tmp/voxtype-recordings/` and a notification names the file.
 
 Commands: `voxtype-record.sh [toggle|start|stop|retry|status]`. `retry`
 re-transcribes any leftover recordings; `status` lists them.
+To redo a bad transcript from the last 24 hours, run
+`voxtype transcribe /tmp/voxtype-recordings/done/<file>.wav`.
 
 Files in `/tmp/voxtype-recordings/`: `last-transcript.txt` (most recent text),
 `failures.log` (why a recording was kept).
 
 Known limitations:
-- `/tmp` is a tmpfs: leftover recordings are lost on reboot. Run `retry` first.
+- `/tmp` is a tmpfs: leftover and `done/` recordings are lost on reboot. Run
+  `retry` first.
+- Whisper can return plausible-looking garbage (for example on silence or
+  noise). The script cannot detect this: any non-empty text counts as success,
+  so check the pasted text and use `done/` to redo it. Pruning of `done/` only
+  happens when a later recording succeeds.
+- The clipboard is synced to the phone if KDE Connect clipboard sharing is on.
 - Paste uses Ctrl+V; terminals that need Ctrl+Shift+V will not paste (the text
   is still on the clipboard and in `last-transcript.txt`).
 - The transcript is left on the clipboard, replacing whatever was there.

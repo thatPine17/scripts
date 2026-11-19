@@ -1,9 +1,10 @@
 #!/bin/bash
 # voxtype-record.sh - crash-safe voice-to-text (replacement for `voxtype record toggle`).
 #
-# Records audio to a WAV file in /tmp, transcribes it with `voxtype transcribe`,
-# pastes the text, and deletes the WAV ONLY if transcription succeeded.
-# On any failure the recording is kept and can be re-processed with `retry`.
+# Records audio to a WAV file in /tmp, transcribes it with `voxtype transcribe`
+# and pastes the text. On success the WAV moves to $DONEDIR and is deleted
+# after $KEEP_HOURS hours (in case the transcript was garbage). On failure the
+# WAV stays in $RECDIR and can be re-processed with `retry`.
 #
 # Usage: voxtype-record.sh [toggle|start|stop|retry|status]
 #   toggle   start recording, or stop + transcribe if already recording (default)
@@ -14,6 +15,8 @@
 
 RECDIR=/tmp/voxtype-recordings
 MAX_SECS=300
+KEEP_HOURS=24 # how long successfully transcribed audio is kept in done/
+DONEDIR="$RECDIR/done"
 LAST="$RECDIR/last-transcript.txt"
 NOTIFY_ID="x-canonical-private-synchronous:voxtype-record"
 
@@ -83,8 +86,11 @@ process() {
     ydotool key 29:1 47:1 47:0 29:0 # Ctrl+V
     notify "✅ Transcribed" "${text:0:120}"
 
-    # Success: text is safely saved, now the audio can go.
-    rm -f "$file"
+    # Success: text is safely saved. Don't delete the audio yet, since Whisper can
+    # return plausible-looking garbage. Park it in done/ and prune old ones.
+    mkdir -p "$DONEDIR"
+    mv -f "$file" "$DONEDIR/"
+    find "$DONEDIR" -name 'rec-*.wav' -mmin +$((KEEP_HOURS * 60)) -delete 2>/dev/null
 }
 
 session() {
