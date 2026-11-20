@@ -28,6 +28,25 @@ recorder_running() {
     pgrep -xf "pw-record .*$RECDIR/rec-.*" >/dev/null
 }
 
+# The tray icon (~/.local/bin/voxtype-tray) reads this file: idle|recording|transcribing.
+STATE_FILE="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/voxtype/state"
+
+set_state() {
+    [ -d "$(dirname "$STATE_FILE")" ] && printf '%s' "$1" >"$STATE_FILE"
+}
+
+# Derive the state from what is actually running, so overlapping
+# recordings/transcriptions don't clobber each other.
+refresh_state() {
+    if recorder_running; then
+        set_state recording
+    elif pgrep -f "voxtype -q transcribe $RECDIR/" >/dev/null; then
+        set_state transcribing
+    else
+        set_state idle
+    fi
+}
+
 start() {
     if recorder_running; then
         echo "already recording" >&2
@@ -35,6 +54,7 @@ start() {
     fi
     mkdir -p "$RECDIR"
     local file="$RECDIR/rec-$(date +%Y%m%d-%H%M%S).wav"
+    set_state recording
     notify "🎙 Recording" "Press Alt+D again to stop (max $((MAX_SECS / 60)) min)"
     # Detached session: records, then transcribes however the recording ended
     # (manual stop or time limit).
@@ -51,8 +71,17 @@ stop() {
     pkill -INT -xf "pw-record .*$RECDIR/rec-.*"
 }
 
-# Transcribe one file. Delete it only on success.
+# Transcribe one file and keep the tray state in sync.
 process() {
+    recorder_running || set_state transcribing
+    _process "$1"
+    local rc=$?
+    refresh_state
+    return $rc
+}
+
+# Transcribe one file. On success the audio is parked in done/, on failure it stays.
+_process() {
     local file="$1" out err text rc
     [ -s "$file" ] || { rm -f "$file"; return 0; } # zero-byte: nothing to lose
     notify "⏳ Transcribing…" "$(basename "$file")"
@@ -95,6 +124,7 @@ process() {
 
 session() {
     local file="$1"
+    trap refresh_state EXIT # never leave the tray stuck on "recording"
     timeout -s INT "$MAX_SECS" pw-record --rate 16000 --channels 1 --format s16 "$file"
     process "$file"
 }

@@ -179,8 +179,13 @@ Known limitations:
 - The transcript is left on the clipboard, replacing whatever was there.
 - Transcription starts only after you stop (the script does not stream), and
   `voxtype transcribe` reloads the model each time (a few seconds of overhead).
-- The voxtype daemon is no longer used for Alt+D; its tray indicator will not
-  reflect this script's recording state.
+- The voxtype daemon is no longer used for Alt+D. The tray icon
+  (`~/.local/bin/voxtype-tray`, not in git) reads
+  `$XDG_RUNTIME_DIR/voxtype/state`, so the script writes
+  `recording` / `transcribing` / `idle` to that same file. The tray's
+  left-click and "Toggle Recording" menu entry were changed to call this script
+  instead of `voxtype record toggle`. If the daemon is also used to record, the
+  two will overwrite each other's state.
 - Speed: `voxtype transcribe` must run on the NVIDIA GPU (Vulkan). If
   `VOXTYPE_VULKAN_DEVICE=nvidia` is set in the environment together with
   `gpu_device = 1` in `~/.config/voxtype/config.toml`, it silently falls back
