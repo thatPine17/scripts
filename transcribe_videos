@@ -14,32 +14,50 @@ def format_time(seconds):
     return f"{hours:02}:{minutes:02}:{secs:02},{milis:03}"
 
 def main():
-    parser = argparse.ArgumentParser(description="Transcribe all videos in the current directory to SRT.")
+    parser = argparse.ArgumentParser(description="Transcribe video/audio files to SRT. With no FILE arguments, transcribes every video/audio file in the current directory.")
+    parser.add_argument("files", nargs="*", help="Video/audio files to transcribe (default: all media files in the current directory)")
+    parser.add_argument("--out-dir", default=None, help="Directory for the .srt files (default: next to each input file; the current directory when scanning)")
     parser.add_argument("--model", default="small", help="Whisper model size (default: small. Options: tiny, base, small, medium, large-v3)")
     parser.add_argument("--device", default="cuda", help="Device to run on (default: cuda. Options: cuda, cpu)")
     parser.add_argument("--lang", default=None, help="Force language code (e.g., 'en'). Auto-detects if omitted.")
     args = parser.parse_args()
 
-    # Common video extensions
-    video_exts = ('.mp4', '.mkv', '.avi', '.mov', '.webm', '.flv')
-    
+    # Common video and audio extensions
+    media_exts = ('.mp4', '.mkv', '.avi', '.mov', '.webm', '.flv',
+                  '.mp3', '.m4a', '.wav', '.flac', '.ogg', '.opus', '.aac', '.wma')
+
     cwd = os.getcwd()
-    videos = [f for f in os.listdir(cwd) if f.lower().endswith(video_exts) and os.path.isfile(os.path.join(cwd, f))]
-    
+    if args.files:
+        videos = []
+        for f in args.files:
+            if not os.path.isfile(f):
+                print(f"Skipping '{f}': not a file.")
+                continue
+            videos.append(os.path.abspath(f))
+    else:
+        videos = [os.path.join(cwd, f) for f in sorted(os.listdir(cwd))
+                  if f.lower().endswith(media_exts) and os.path.isfile(os.path.join(cwd, f))]
+
     if not videos:
-        print("No videos found in the current directory.")
+        print("No media files found.")
         return
 
-    # Filter out videos that already have an .srt file
+    out_dir = os.path.abspath(args.out_dir) if args.out_dir else None
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+
+    def srt_path_for(path):
+        base = os.path.splitext(os.path.basename(path))[0]
+        return os.path.join(out_dir or os.path.dirname(path), f"{base}.srt")
+
+    # Filter out files that already have an .srt file
     videos_to_process = []
     for v in videos:
-        base_name = os.path.splitext(v)[0]
-        output_srt = os.path.join(cwd, f"{base_name}.srt")
-        if not os.path.exists(output_srt):
+        if not os.path.exists(srt_path_for(v)):
             videos_to_process.append(v)
-            
+
     if not videos_to_process:
-        print("All video files already have corresponding .srt files.")
+        print("All media files already have corresponding .srt files.")
         return
 
     print(f"Loading Whisper model '{args.model}' on {args.device}...")
@@ -53,15 +71,15 @@ def main():
     temp_dir = tempfile.gettempdir()
 
     for video_file in videos_to_process:
-        base_name = os.path.splitext(video_file)[0]
-        output_srt = os.path.join(cwd, f"{base_name}.srt")
-        temp_srt = os.path.join(cwd, f"{base_name}.srt.tmp")
+        base_name = os.path.splitext(os.path.basename(video_file))[0]
+        output_srt = srt_path_for(video_file)
+        temp_srt = output_srt + ".tmp"
         
         print(f"\nProcessing '{video_file}'...")
         audio_file = os.path.join(temp_dir, f"{base_name}_temp_audio.wav")
         
         ffmpeg_cmd = [
-            "ffmpeg", "-y", "-i", os.path.join(cwd, video_file),
+            "ffmpeg", "-y", "-i", video_file,
             "-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
             audio_file
         ]
@@ -89,7 +107,7 @@ def main():
                     sys.stdout.write(f"\r    Progress: {format_time(segment.end)} / {format_time(info.duration)}")
                     sys.stdout.flush()
                     
-            print("\n  Finished. Saving SRT.")
+            print(f"\n  Finished. Saving {output_srt}")
             os.rename(temp_srt, output_srt)
         except (Exception, KeyboardInterrupt) as e:
             print(f"\n  Failed or interrupted: {e}")

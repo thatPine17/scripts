@@ -33,8 +33,13 @@ INFO = {
         "type": "background"
     },
     "transcribe_videos": {
-        "usage": "transcribe_videos [--model SIZE] [--device DEVICE] [--lang LANG]",
-        "desc": "Generates .srt subtitles from videos in the current directory using AI (faster_whisper).",
+        "usage": "transcribe_videos [FILE...] [--out-dir DIR] [--model SIZE] [--device DEVICE] [--lang LANG]",
+        "desc": "Generates .srt subtitles from video/audio files (given as arguments, or all in the current directory) using AI (faster_whisper).",
+        "type": "command"
+    },
+    "ytmedia": {
+        "usage": "ytmedia info|transcript|frames|clean URL",
+        "desc": "Pulls a YouTube video's metadata, timestamped transcript (subtitles, else whisper) or frames to /tmp/opencode/youtube-<id>/. Built for AI agents.",
         "type": "command"
     },
     "vba_extract.py": {

@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""ytmedia - give an AI agent (or you) text and images from a YouTube video.
+
+Subcommands:
+  info <url>        metadata: title, duration, chapters, available subtitles
+  transcript <url>  timestamped transcript on disk (subtitles, else audio -> whisper)
+  frames <url>      JPEG frames at given timestamps (only the needed bits are fetched)
+  clean <url|id>    delete the working directory
+
+Everything is written to /tmp/opencode/youtube-<videoId>/ (deterministic, so the
+path can always be re-derived) and only a SHORT summary is printed, so large
+transcripts never flood an agent's context. Pass a YouTube URL or the 11-char id.
+"""
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT = "/tmp/opencode"
+TRANSCRIBE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "transcribe_videos")
+LONG_SECONDS = 3600  # whisper on anything longer needs --yes-long
+PARA_SECONDS = 30  # one timestamp per this many seconds of speech
+ID_RE = re.compile(r"(?:v=|youtu\.be/|/shorts/|/embed/|/live/)([A-Za-z0-9_-]{11})")
+
+
+def die(msg, code=1):
+    print(f"ytmedia: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+def fmt(sec):
+    sec = int(sec)
+    return f"{sec // 3600:02}:{sec % 3600 // 60:02}:{sec % 60:02}"
+
+
+def parse_ts(s):
+    """'90', '1:30', '01:02:03' -> seconds."""
+    parts = [float(p) for p in s.split(":")]
+    sec = 0.0
+    for p in parts:
+        sec = sec * 60 + p
+    return sec
+
+
+def extract_id(s):
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", s):
+        return s
+    m = ID_RE.search(s)
+    return m.group(1) if m else None
+
+
+def target_url(s):
+    return f"https://www.youtube.com/watch?v={s}" if re.fullmatch(r"[A-Za-z0-9_-]{11}", s) else s
+
+
+def workdir_for(arg):
+    vid = extract_id(arg)
+    if vid is None:  # not a recognisable YouTube URL: ask yt-dlp
+        r = run(["yt-dlp", "--no-playlist", "--print", "id", "--", arg])
+        vid = r.stdout.strip().splitlines()[0] if r.returncode == 0 and r.stdout.strip() else None
+        if not vid:
+            die(f"cannot determine video id: {r.stderr.strip()[-300:]}")
+    d = os.path.join(ROOT, f"youtube-{vid}")
+    os.makedirs(d, exist_ok=True)
+    return vid, d
+
+
+# ------------------------------------------------------------------ info
+
+def get_info(arg, d, refresh=False):
+    cache = os.path.join(d, "info.json")
+    if os.path.exists(cache) and not refresh:
+        return json.load(open(cache))
+    r = run(["yt-dlp", "-J", "--no-playlist", "--skip-download", "--", target_url(arg)])
+    if r.returncode != 0:
+        die("yt-dlp failed:\n" + r.stderr.strip()[-600:])
+    j = json.loads(r.stdout)
+    lang = j.get("language")
+    auto = j.get("automatic_captions") or {}
+    # auto-captions list hundreds of machine translations; keep only original-language tracks
+    auto_orig = sorted(k for k in auto if k.endswith("-orig") or k == lang)
+    info = {
+        "id": j.get("id"),
+        "title": j.get("title"),
+        "uploader": j.get("uploader"),
+        "duration": j.get("duration") or 0,
+        "language": lang,
+        "is_live": bool(j.get("is_live")),
+        "chapters": [
+            {"start": c["start_time"], "end": c["end_time"], "title": c["title"]}
+            for c in (j.get("chapters") or [])
+        ],
+        "manual_subs": sorted((j.get("subtitles") or {}).keys()),
+        "auto_subs": auto_orig,
+        "webpage_url": j.get("webpage_url"),
+    }
+    json.dump(info, open(cache, "w"), indent=1)
+    return info
+
+
+def cmd_info(a):
+    vid, d = workdir_for(a.url)
+    i = get_info(a.url, d, refresh=True)
+    print(f"id:        {i['id']}")
+    print(f"title:     {i['title']}")
+    print(f"uploader:  {i['uploader']}")
+    print(f"duration:  {fmt(i['duration'])} ({i['duration']}s)")
+    print(f"language:  {i['language'] or 'unknown'}")
+    print(f"manual subtitles: {', '.join(i['manual_subs']) or 'none'}")
+    print(f"auto captions:    {', '.join(i['auto_subs']) or 'none'}")
+    if i["chapters"]:
+        print("chapters:")
+        for c in i["chapters"]:
+            print(f"  {fmt(c['start'])}  {c['title']}")
+    else:
+        print("chapters:  none")
+    if i["is_live"]:
+        print("WARNING: live stream, duration/subtitles may be incomplete")
+    has_subs = bool(i["manual_subs"] or i["auto_subs"])
+    if has_subs:
+        print("plan: `ytmedia transcript` will use subtitles (fast).")
+    elif i["duration"] > LONG_SECONDS:
+        print(f"plan: no subtitles; whisper on {fmt(i['duration'])} of audio is slow. "
+              "ASK THE USER before running transcript with --yes-long.")
+    else:
+        print("plan: no subtitles; `ytmedia transcript` will download audio and run whisper.")
+    print(f"workdir:   {d}")
+
+
+# ------------------------------------------------------------------ transcript
+
+TAG_RE = re.compile(r"<[^>]+>")
+TIME_RE = re.compile(r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)")
+
+
+def parse_srt(path):
+    cues = []
+    text = open(path, encoding="utf-8", errors="replace").read().replace("\r", "")
+    for block in re.split(r"\n\s*\n", text):
+        lines = block.strip().split("\n")
+        for n, ln in enumerate(lines):
+            m = TIME_RE.search(ln)
+            if m:
+                h, mi, s, ms = (int(x) for x in m.groups()[:4])
+                start = h * 3600 + mi * 60 + s + ms / 1000
+                body = [TAG_RE.sub("", x).strip() for x in lines[n + 1:]]
+                body = [re.sub(r"\s+", " ", x) for x in body if x.strip()]
+                if body:
+                    cues.append((start, body))
+                break
+    return cues
+
+
+def cues_to_lines(cues, auto):
+    """Flatten cues to (start, text). Auto-captions are 'rolling': each cue repeats
+    the previous line, so drop lines seen in the last few emitted lines."""
+    out, recent = [], []
+    for start, body in cues:
+        for ln in body:
+            if auto:
+                if ln in recent:
+                    continue
+            elif out and out[-1][1] == ln:
+                continue
+            out.append((start, ln))
+            recent = (recent + [ln])[-4:]
+    return out
+
+
+def lines_to_paras(lines):
+    paras, cur, t0 = [], [], None
+    for start, text in lines:
+        if t0 is None:
+            t0 = start
+        elif start - t0 >= PARA_SECONDS:
+            paras.append((t0, " ".join(cur)))
+            cur, t0 = [], start
+        cur.append(text)
+    if cur:
+        paras.append((t0, " ".join(cur)))
+    return paras
+
+
+def slug(s):
+    return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:40] or "chapter"
+
+
+def pick_lang(info):
+    """Video language if known, else the original-language auto-caption track,
+    else English if offered, else the first manual track, else en."""
+    if info["language"]:
+        return info["language"]
+    for s in info["auto_subs"]:
+        if s.endswith("-orig"):
+            return s[:-5]
+    base = [s.split("-")[0] for s in info["manual_subs"]]
+    if "en" in base or not base:
+        return "en"
+    return base[0]
+
+
+def download_subs(arg, d, lang, info):
+    """Return (srt_path, kind) or (None, None). kind: 'manual' | 'auto'."""
+    sd = os.path.join(d, "subs")
+    shutil.rmtree(sd, ignore_errors=True)
+    os.makedirs(sd)
+    base = ["yt-dlp", "--skip-download", "--no-playlist", "--sub-format", "vtt/srt/best",
+            "--convert-subs", "srt", "-o", os.path.join(sd, "s.%(ext)s")]
+    attempts = []
+    if lang in info["manual_subs"] or any(s.startswith(lang + "-") for s in info["manual_subs"]):
+        # also matches regional/variant tracks such as en-US or en-<hash>
+        attempts.append(("manual", ["--write-subs", "--sub-langs", f"{lang}.*"]))
+    auto_lang = f"{lang}-orig" if f"{lang}-orig" in info["auto_subs"] else lang
+    if info["auto_subs"] and (auto_lang in info["auto_subs"] or lang in info["auto_subs"]):
+        attempts.append(("auto", ["--write-auto-subs", "--sub-langs", auto_lang]))
+    for kind, extra in attempts:
+        r = run(base + extra + ["--", target_url(arg)])
+        found = sorted(glob.glob(os.path.join(sd, "s.*.srt")))
+        if found:
+            return found[0], kind
+        sys.stderr.write(f"subtitle download ({kind}) gave no file: {r.stderr.strip()[-200:]}\n")
+    return None, None
+
+
+def whisper(arg, d, a, info):
+    ad = os.path.join(d, "audio")
+    shutil.rmtree(ad, ignore_errors=True)
+    os.makedirs(ad)
+    print("downloading audio...", flush=True)
+    r = run(["yt-dlp", "--no-playlist", "-f", "bestaudio", "-x", "--audio-format", "m4a",
+             "-o", os.path.join(ad, "audio.%(ext)s"), "--", target_url(arg)])
+    audio = os.path.join(ad, "audio.m4a")
+    if r.returncode != 0 or not os.path.exists(audio):
+        die("audio download failed:\n" + r.stderr.strip()[-500:])
+    print(f"transcribing with whisper '{a.model}' (log: {d}/whisper.log)...", flush=True)
+    cmd = [TRANSCRIBE, audio, "--out-dir", ad, "--model", a.model, "--device", a.device]
+    if a.lang_explicit:
+        cmd += ["--lang", a.lang]
+    with open(os.path.join(d, "whisper.log"), "w") as log:
+        rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT).returncode
+    srt = os.path.join(ad, "audio.srt")
+    if rc != 0 or not os.path.exists(srt):
+        tail = open(os.path.join(d, "whisper.log")).read()[-400:]
+        die(f"whisper failed (rc={rc}); log tail:\n{tail}")
+    os.remove(audio)  # keep only the srt
+    return srt
+
+
+def cmd_transcript(a):
+    vid, d = workdir_for(a.url)
+    out = os.path.join(d, "transcript.txt")
+    if os.path.exists(out) and not a.force:
+        print("(cached; use --force to regenerate)")
+        return summarise(d)
+    info = get_info(a.url, d)
+    lang = a.lang or pick_lang(info)
+    a.lang_explicit = bool(a.lang)
+    a.lang = lang
+
+    srt, kind = (None, None) if a.whisper else download_subs(a.url, d, lang, info)
+    if srt:
+        source = f"{kind}-subtitles"
+    else:
+        if info["is_live"]:
+            die("live stream: nothing to transcribe yet")
+        if info["duration"] > LONG_SECONDS and not a.yes_long:
+            die(f"no usable subtitles and the video is {fmt(info['duration'])} long; whisper "
+                "would take a long time. Ask the user, then re-run with --yes-long.", 2)
+        srt, kind, source = whisper(a.url, d, a, info), "whisper", "whisper"
+
+    cues = parse_srt(srt)
+    if not cues:
+        die("no speech found: whisper produced an empty transcript (music/silence only?)"
+            if kind == "whisper" else "subtitle file parsed to zero cues")
+    lines = cues_to_lines(cues, auto=(kind == "auto"))
+    shutil.copy(srt, os.path.join(d, "raw.srt"))
+    chdir = os.path.join(d, "chapters")
+    shutil.rmtree(chdir, ignore_errors=True)
+    # paragraphs never straddle a chapter boundary
+    if info["chapters"]:
+        os.makedirs(chdir)
+        sections = [(c, lines_to_paras([(t, x) for t, x in lines if c["start"] <= t < c["end"]]))
+                    for c in info["chapters"]]
+    else:
+        sections = [(None, lines_to_paras(lines))]
+    with open(out, "w") as f:
+        f.write(f"# {info['title']}\n# source: {source}, language: {lang}, "
+                f"duration: {fmt(info['duration'])}\n\n")
+        for n, (c, paras) in enumerate(sections, 1):
+            if c:
+                f.write(f"\n## {c['title']} ({fmt(c['start'])}-{fmt(c['end'])})\n")
+                with open(os.path.join(chdir, f"{n:02}-{slug(c['title'])}.txt"), "w") as cf:
+                    cf.write(f"# {c['title']} ({fmt(c['start'])}-{fmt(c['end'])})\n\n")
+                    for t, x in paras:
+                        cf.write(f"[{fmt(t)}] {x}\n")
+            for t, text in paras:
+                f.write(f"[{fmt(t)}] {text}\n")
+    summarise(d)
+
+
+def summarise(d):
+    info = json.load(open(os.path.join(d, "info.json")))
+    txt = open(os.path.join(d, "transcript.txt")).read()
+    head = txt.split("\n", 2)[1].lstrip("# ")
+    words = len(txt.split())
+    toks = int(words * 1.35)
+    print(f"title:      {info['title']}")
+    print(f"duration:   {fmt(info['duration'])}")
+    print(f"transcript: {d}/transcript.txt")
+    print(f"            {head}")
+    print(f"            {words} words, ~{toks} tokens, {sum(1 for ln in txt.splitlines() if ln.startswith('['))} timestamped paragraphs")
+    chdir = os.path.join(d, "chapters")
+    if os.path.isdir(chdir):
+        print(f"chapters:   {chdir}/ (one file per chapter)")
+        for p in sorted(os.listdir(chdir)):
+            w = len(open(os.path.join(chdir, p)).read().split())
+            print(f"            {p}  ({w} words)")
+    if toks > 8000:
+        print("LARGE: do not read the whole file. Use grep, read a chapter file or a "
+              "line range, or give the path to a subagent with a specific question.")
+
+
+# ------------------------------------------------------------------ frames
+
+def cmd_frames(a):
+    vid, d = workdir_for(a.url)
+    info = get_info(a.url, d)
+    start = parse_ts(a.at)
+    times = [start + i * a.every for i in range(a.count)]
+    if info["duration"]:
+        times = [t for t in times if t < info["duration"]]
+    if not times:
+        die(f"timestamp is beyond the video duration ({fmt(info['duration'])})")
+    r = run(["yt-dlp", "--no-playlist", "-g", "-f",
+             f"bv*[height<={a.height}]/bv*[height<=720]/b", "--", target_url(a.url)])
+    urls = r.stdout.strip().splitlines()
+    if r.returncode != 0 or not urls:
+        die("could not get a stream URL:\n" + r.stderr.strip()[-400:])
+    stream = urls[0]
+    fd = os.path.join(d, "frames")
+    os.makedirs(fd, exist_ok=True)
+    made = []
+    for t in times:
+        out = os.path.join(fd, f"f{int(t):06}.jpg")
+        rr = run(["ffmpeg", "-y", "-v", "error", "-ss", f"{t:.2f}", "-i", stream,
+                  "-frames:v", "1", "-q:v", "3", out])
+        if rr.returncode == 0 and os.path.exists(out):
+            made.append((t, out))
+        else:
+            sys.stderr.write(f"frame at {fmt(t)} failed: {rr.stderr.strip()[-200:]}\n")
+    if not made:
+        die("no frames extracted")
+    if a.sheet and len(made) > 1:
+        cols = min(3, len(made))
+        rows = -(-len(made) // cols)
+        sheet = os.path.join(fd, f"sheet_{int(made[0][0]):06}_{len(made)}.jpg")
+        cmd = ["ffmpeg", "-y", "-v", "error"]
+        for _, p in made:
+            cmd += ["-i", p]
+        stack = "".join(f"[s{i}]" for i in range(len(made)))
+        layout = "|".join(f"{(i % cols) * 640}_{(i // cols) * 360}" for i in range(len(made)))
+        # scale+pad each to 640x360 so xstack grid is regular
+        scale = "".join(
+            f"[{i}:v]scale=640:360:force_original_aspect_ratio=decrease,"
+            f"pad=640:360:(ow-iw)/2:(oh-ih)/2[s{i}];" for i in range(len(made)))
+        cmd += ["-filter_complex", f"{scale}{stack}xstack=inputs={len(made)}:layout={layout}:fill=black",
+                "-frames:v", "1", "-q:v", "3", sheet]
+        rr = run(cmd)
+        if rr.returncode == 0:
+            print(f"contact sheet ({cols} columns x {rows} rows, left-to-right, top-to-bottom):")
+            print(f"  {sheet}")
+            for n, (t, _) in enumerate(made, 1):
+                print(f"  tile {n}: {fmt(t)}")
+        else:
+            sys.stderr.write(f"sheet failed: {rr.stderr.strip()[-200:]}\n")
+    print("frames:")
+    for t, p in made:
+        print(f"  {fmt(t)}  {p}")
+
+
+# ------------------------------------------------------------------ clean
+
+def cmd_clean(a):
+    vid = extract_id(a.url)
+    if not vid:
+        die("give a YouTube URL or 11-character video id")
+    d = os.path.join(ROOT, f"youtube-{vid}")
+    if os.path.isdir(d):
+        shutil.rmtree(d)
+        print(f"removed {d}")
+    else:
+        print(f"nothing to remove ({d})")
+
+
+def main():
+    p = argparse.ArgumentParser(prog="ytmedia", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("info", help="metadata and subtitle availability")
+    s.add_argument("url")
+    s.set_defaults(fn=cmd_info)
+
+    s = sub.add_parser("transcript", help="write a timestamped transcript to disk")
+    s.add_argument("url")
+    s.add_argument("--lang", help="subtitle/whisper language code (default: video's language, else en)")
+    s.add_argument("--whisper", action="store_true", help="skip subtitles, force whisper")
+    s.add_argument("--model", default="small", help="whisper model (default: small)")
+    s.add_argument("--device", default="cuda", help="whisper device: cuda or cpu (default: cuda)")
+    s.add_argument("--yes-long", action="store_true",
+                   help=f"allow whisper on videos longer than {LONG_SECONDS // 60} min")
+    s.add_argument("--force", action="store_true", help="regenerate even if cached")
+    s.set_defaults(fn=cmd_transcript)
+
+    s = sub.add_parser("frames", help="extract JPEG frames at timestamps")
+    s.add_argument("url")
+    s.add_argument("--at", required=True, help="start time: seconds, MM:SS or HH:MM:SS")
+    s.add_argument("--count", type=int, default=1, help="number of frames (default 1, max 24)")
+    s.add_argument("--every", type=float, default=5, help="seconds between frames (default 5)")
+    s.add_argument("--height", type=int, default=480, help="max video height to fetch (default 480)")
+    s.add_argument("--sheet", action="store_true", help="also tile the frames into one contact sheet")
+    s.set_defaults(fn=cmd_frames)
+
+    s = sub.add_parser("clean", help="delete the working directory for a video")
+    s.add_argument("url")
+    s.set_defaults(fn=cmd_clean)
+
+    a = p.parse_args()
+    if a.cmd == "frames":
+        a.count = max(1, min(a.count, 24))
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

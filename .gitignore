@@ -32,6 +32,7 @@
 !voxtype-record.sh
 !voxtype-tray.sh
 !vs-backup.py
+!ytmedia
 
 # phone/ (scripts that run on the phone, not the desktop)
 !phone/adb-5555.sh

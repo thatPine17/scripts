@@ -13,7 +13,8 @@ A collection of personal Linux scripts (KDE Plasma + Wayland). Run
 |---|---|
 | `list_scripts` | Interactive menu listing all scripts and what they do. |
 | `commands.sh` | Menu of handy shell command snippets (copy to clipboard). |
-| `transcribe_videos` | Generate `.srt` subtitles via `faster_whisper` (AI). |
+| `transcribe_videos` | Generate `.srt` subtitles via `faster_whisper` (AI) from video or audio files. `transcribe_videos [FILE...] [--out-dir DIR] [--model small] [--device cuda] [--lang xx]`; with no files it processes every media file in the current directory. Skips files that already have an `.srt`. |
+| `ytmedia` | Text and images from a YouTube video for AI agents. See [ytmedia](#ytmedia). |
 | `video-compress.sh` | Batch H.265 video compression with resize/audio options. |
 | `migrate.sh` | Migrate Minecraft mods/saves/configs between Prism Launcher instances. |
 | `grub_switcher.sh` | Switch between installed GRUB themes. |
@@ -231,3 +232,29 @@ Known limitations:
   to the CPU and is roughly 6x slower (about real-time). The systemd service
   `voxtype.service` currently sets that variable; this script runs in the
   desktop session, where it is unset.
+
+## ytmedia
+
+Agents cannot watch video, so `ytmedia` turns a YouTube URL (or 11-character id) into files
+on disk and prints only a short summary. Used by the `youtube-media` skill.
+
+| Command | What it does |
+|---|---|
+| `ytmedia info URL` | Title, duration, chapters, subtitle availability, and which path `transcript` will take. |
+| `ytmedia transcript URL [--lang xx] [--whisper] [--model small] [--device cuda] [--yes-long] [--force]` | Writes a timestamped transcript. Uses manual subtitles, else auto-captions, else downloads audio and runs `transcribe_videos`. |
+| `ytmedia frames URL --at TIME [--count N] [--every S] [--height 480] [--sheet]` | JPEG frames at timestamps (only those moments are fetched). `--sheet` tiles them into one contact sheet. Max 24 frames. |
+| `ytmedia clean URL\|ID` | Deletes the working directory. |
+
+Output is in `/tmp/opencode/youtube-<videoId>/` (deterministic): `transcript.txt`
+(`[HH:MM:SS] paragraph`, one per ~30 s, `## Chapter` headings), `chapters/NN-title.txt`,
+`frames/*.jpg`, `raw.srt`, `info.json`. Results are cached; `--force` regenerates.
+
+Known limits:
+- Auto-captions are error-prone on names and jargon; whisper `small` is better but imperfect.
+  The transcript header says which source was used.
+- Rolling auto-captions are deduplicated, which can also drop a genuinely repeated short phrase
+  within a few lines.
+- Whisper on videos over 60 minutes is refused unless `--yes-long` is given (it is slow).
+- Silent or music-only videos give a "no speech found" error.
+- Age-gated, private or members-only videos fail in yt-dlp. Playlists are ignored (one video per call).
+- Depends on `yt-dlp` and `ffmpeg`; yt-dlp needs updating when YouTube changes.
