@@ -1,228 +1,200 @@
 #!/bin/bash
+# Interactive OpenCode session reviewer (OpenCode 2.x).
+#
+# One searchable fzf list of all root sessions. Every read and write goes
+# through the OpenCode API (`opencode api ...`); the SQLite DB is never touched.
+#
+# Usage: review_sessions.sh [--stale]
+#   --stale   start with only empty sessions and sessions whose directory is gone
+#
+# Keys: enter open | tab mark | alt-r rename | alt-m move | alt-d delete |
+#       alt-a archive | alt-s sort | alt-f stale filter | esc quit
 
-shopt -s expand_aliases
+set -uo pipefail
 
-if [ -f "$HOME/.bashrc" ]; then
-    source "$HOME/.bashrc"
-fi
-DB_PATH="$HOME/.local/share/opencode/opencode.db"
+SELF="$(readlink -f "$0")"
+LIMIT=2000
 
-DIM="\033[2m"
-YELLOW="\033[33m"
-RED="\033[31m"
-CYAN="\033[36m"
-GREEN="\033[32m"
-BOLD="\033[1m"
-RESET="\033[0m"
+DIM=$'\033[2m'; RED=$'\033[31m'; CYAN=$'\033[36m'; YELLOW=$'\033[33m'; RESET=$'\033[0m'
 
-opened=0
-deleted=0
-skipped=0
+api() { opencode api "$@"; }
 
-QUERY="SELECT id, coalesce(title,''), directory, coalesce(summary_files,0), coalesce(summary_additions,0), coalesce(summary_deletions,0), time_updated FROM session WHERE directory NOT LIKE '%/target/%' AND title NOT LIKE '%(@%subagent)%' ORDER BY directory, time_updated DESC;"
+pause() { read -r -n 1 -s -p "${1:-Press any key...}" _ </dev/tty; echo; }
 
-FILTER="directory NOT LIKE '%/target/%' AND title NOT LIKE '%(@%subagent)%'"
+short() { local d="$1"; printf '%s' "${d/#$HOME/\~}"; }
 
-reload_rows() {
-    mapfile -t rows < <(sqlite3 "$DB_PATH" "$QUERY")
-    total=${#rows[@]}
-    prev_dir=""
+rel_age() {
+    local diff=$(( $(date +%s) - $1 / 1000 ))
+    if   (( diff < 60 ));      then echo "now"
+    elif (( diff < 3600 ));    then echo "$((diff / 60))m ago"
+    elif (( diff < 86400 ));   then echo "$((diff / 3600))h ago"
+    elif (( diff < 604800 ));  then echo "$((diff / 86400))d ago"
+    elif (( diff < 2592000 )); then echo "$((diff / 604800))w ago"
+    else                            echo "$((diff / 2592000))mo ago"
+    fi
 }
 
-reload_rows
-idx=0
+# jq lookup of one field of a cached session. Usage: field ID '.title'
+field() { jq -r --arg id "$1" ".[] | select(.id == \$id) | $2" "$RS_TMP/list.json"; }
 
-while (( idx >= 0 && idx < total )); do
-    IFS='|' read -r id title dir files additions deletions time_updated <<< "${rows[$idx]}"
+# ── fzf callbacks ────────────────────────────────────────────────────────────
 
-    exists=$(sqlite3 "$DB_PATH" "SELECT 1 FROM session WHERE id = '$id';" 2>/dev/null)
-    if [[ -z "$exists" ]]; then
-        ((idx++))
-        continue
-    fi
+cmd_list() {
+    local sort filter raw
+    sort=$(<"$RS_TMP/sort"); filter=$(<"$RS_TMP/filter")
+    raw=$(api session.list --param limit="$LIMIT" --param parentID=null --param archived=false) \
+        || { echo -e "x\tFailed to list sessions: is the OpenCode service running?"; return; }
+    jq '.data' <<<"$raw" >"$RS_TMP/list.json"
+    local n; n=$(jq length "$RS_TMP/list.json")
+    (( n >= LIMIT )) && echo "WARNING: hit the $LIMIT session limit" >"$RS_TMP/msg"
 
-    if [[ "$dir" != "$prev_dir" ]]; then
-        escaped_dir=$(echo "$dir" | sed "s/'/''/g")
-        count_in_dir=$(sqlite3 "$DB_PATH" "SELECT COUNT(*) FROM session WHERE directory = '$escaped_dir' AND $FILTER;")
-        prev_dir="$dir"
-    fi
-
-    while true; do
-        style=""
-        status_line=""
-
-        if [[ ! -d "$dir" ]]; then
-            style="$RED"
-            status_line="  Status:   ${RED}dir not found${RESET}"
-        elif [[ "$files" -eq 0 ]]; then
-            style="$DIM"
-        fi
-
-        if [[ -z "$title" ]]; then
-            title_display="${style}${YELLOW}(no title)${RESET}"
-        else
-            title_display="${style}${title}${RESET}"
-        fi
-
-        now=$(date +%s 2>/dev/null)
-        updated_sec=$((time_updated / 1000))
-        diff=$((now - updated_sec))
-
-        if ((diff < 60)); then rel="just now"
-        elif ((diff < 3600)); then rel="$((diff / 60)) min ago"
-        elif ((diff < 86400)); then rel="$((diff / 3600)) hr ago"
-        elif ((diff < 604800)); then rel="$((diff / 86400)) days ago"
-        elif ((diff < 2419200)); then rel="$((diff / 604800)) weeks ago"
-        else rel="$((diff / 2419200)) months ago"
-        fi
-
-        abs=$(date -d "@$updated_sec" "+%Y-%m-%d %H:%M" 2>/dev/null)
-
-        if [[ "$files" -gt 0 ]]; then
-            changes=" (+${additions}/-${deletions})"
-        else
-            changes=""
-        fi
-
-        short_dir="${dir/#$HOME/\~}"
-
-        clear
-        echo -e "${CYAN}── 📂 ${short_dir} (${count_in_dir} session$([[ "$count_in_dir" -ne 1 ]] && echo s)) ──${RESET}"
-        echo
-        echo -e "${CYAN}────────────────────────────────────────────────────────${RESET}"
-        echo -e "  ${BOLD}Session $((idx + 1))/${total}${RESET}"
-        echo -e "${CYAN}────────────────────────────────────────────────────────${RESET}"
-        echo -e "  ${BOLD}Title:${RESET}    $title_display"
-        echo -e "  ${BOLD}Dir:${RESET}      ${style}${short_dir}${RESET}"
-        echo -e "  ${BOLD}Files:${RESET}    ${style}${files} changed${changes}${RESET}"
-        echo -e "  ${BOLD}Updated:${RESET}  ${style}${rel}  (${abs})${RESET}"
-        [[ -n "$status_line" ]] && echo -e "$status_line"
-        echo -e "${CYAN}────────────────────────────────────────────────────────${RESET}"
-        echo -e "  ${BOLD}[o]${RESET} Open  ${BOLD}[d]${RESET} Delete  ${BOLD}[r]${RESET} Rename  ${BOLD}[m]${RESET} Move  ${BOLD}[g]${RESET} Skip dir  ${BOLD}[l]${RESET} List  ${BOLD}[b]${RESET} Back  ${BOLD}[s]${RESET} Skip  ${BOLD}[q]${RESET} Quit"
-
-        read -n 1 key < /dev/tty
-        echo
-
-        case "$key" in
-            o)
-                echo -e "${GREEN}Opened in new window — press ${BOLD}s${RESET}${GREEN} to continue${RESET}"
-                opk "$dir" -s "$id"
-                ((opened++))
-                ;;
-            d)
-                echo -e "${RED}Delete this session? [y/N]${RESET}"
-                read -n 1 confirm < /dev/tty
-                echo
-                if [[ "$confirm" == "y" || "$confirm" == "Y" ]]; then
-                    opencode session delete "$id" 2>/dev/null
-                    echo -e "${GREEN}Deleted.${RESET}"
-                    ((deleted++))
-                    reload_rows
-                else
-                    echo "Canceled."
-                fi
-                break
-                ;;
-            r)
-                echo -e "${YELLOW}New title:${RESET} "
-                read -r new_title < /dev/tty
-                escaped=$(echo "$new_title" | sed "s/'/''/g")
-                sqlite3 "$DB_PATH" "UPDATE session SET title = '$escaped' WHERE id = '$id';"
-                reload_rows
-                IFS='|' read -r id title dir files additions deletions time_updated <<< "${rows[$idx]:-}"
-                echo -e "${GREEN}Renamed.${RESET}"
-                sleep 0.5
-                ;;
-            m)
-                echo -e "${YELLOW}New directory:${RESET} ${dir%/*}/"
-                read -r new_dir < /dev/tty
-                if [[ -n "$new_dir" ]]; then
-                    escaped=$(echo "$new_dir" | sed "s/'/''/g")
-                    sqlite3 "$DB_PATH" "UPDATE session SET directory = '$escaped' WHERE id = '$id';"
-                    reload_rows
-                    IFS='|' read -r id title dir files additions deletions time_updated <<< "${rows[$idx]:-}"
-                    echo -e "${GREEN}Moved.${RESET}"
-                    sleep 0.5
-                else
-                    echo "Canceled."
-                    sleep 0.5
-                fi
-                ;;
-            g)
-                current_dir="$dir"
-                while (( idx < total )); do
-                    ((idx++))
-                    if (( idx >= total )); then
-                        break
-                    fi
-                    IFS='|' read -r _ _ d _ _ _ _ <<< "${rows[$idx]}"
-                    if [[ "$d" != "$current_dir" ]]; then
-                        break
-                    fi
-                done
-                break
-                ;;
-            l)
-                echo
-                declare -a dirs=() counts=()
-                prev=""
-                for ((i = 0; i < total; i++)); do
-                    IFS='|' read -r _ _ d _ _ _ _ <<< "${rows[$i]}"
-                    if [[ "$d" != "$prev" ]]; then
-                        dirs+=("$d")
-                        counts+=(0)
-                    fi
-                    counts[-1]=$((counts[-1] + 1))
-                    prev="$d"
-                done
-                for ((i = 0; i < ${#dirs[@]}; i++)); do
-                    n=$((i + 1))
-                    d="${dirs[$i]}"
-                    sd="${d/#$HOME/\~}"
-                    c="${counts[$i]}"
-                    if [[ ! -d "$d" ]]; then
-                        echo -e "$(printf '%4d' $n)${DIM} | ${sd} ${RED}(dir not found)${RESET}"
-                    else
-                        echo -e "$(printf '%4d' $n) | ${sd}  (${c} session$([[ "$c" -ne 1 ]] && echo s))"
-                    fi
-                done
-                echo
-                echo -e "${YELLOW}Jump to directory:${RESET} "
-                read -r num < /dev/tty
-                if [[ "$num" =~ ^[0-9]+$ ]] && (( num >= 1 && num <= ${#dirs[@]} )); then
-                    target="${dirs[$((num - 1))]}"
-                    for ((i = 0; i < total; i++)); do
-                        IFS='|' read -r _ _ d _ _ _ _ <<< "${rows[$i]}"
-                        if [[ "$d" == "$target" ]]; then
-                            idx="$i"
-                            break
-                        fi
-                    done
-                    IFS='|' read -r id title dir files additions deletions time_updated <<< "${rows[$idx]}"
-                    prev_dir=""
-                fi
-                ;;
-            b)
-                if (( idx > 0 )); then
-                    ((idx--))
-                fi
-                break
-                ;;
-            s)
-                ((idx++))
-                ((skipped++))
-                break
-                ;;
-            q)
-                echo
-                break 2
-                ;;
-        esac
+    jq -r --arg sort "$sort" '
+        .
+        | (if $sort == "dir"
+           then sort_by([.location.directory, -.time.updated])
+           else sort_by(-.time.updated) end)[]
+        | [ .id, .time.updated, .location.directory,
+            ((.title // "") | gsub("[\t\n\r]"; " ") | if . == "" then "(untitled)" else . end),
+            ((.tokens.input + .tokens.output) | tostring) ]
+        | @tsv' "$RS_TMP/list.json" |
+    while IFS=$'\t' read -r id upd dir title tok; do
+        local missing="" empty="" style="" tag=""
+        [[ -d "$dir" ]] || missing=1
+        [[ "$tok" == "0" ]] && empty=1
+        if [[ "$filter" == "stale" && -z "$missing" && -z "$empty" ]]; then continue; fi
+        [[ -n "$empty" ]] && style="$DIM"
+        [[ -n "$missing" ]] && tag="  ${RED}[dir missing]${RESET}"
+        printf '%s\t%s%-8s  %-55.55s  %s%s%s\n' \
+            "$id" "$style" "$(rel_age "$upd")" "$title" "$(short "$dir")" "$RESET" "$tag"
     done
+}
+
+cmd_header() {
+    local sort filter line msg=""
+    sort=$(<"$RS_TMP/sort"); filter=$(<"$RS_TMP/filter")
+    line="sort: $sort | filter: $filter"
+    if [[ -s "$RS_TMP/msg" ]]; then msg=$'\n'"$(<"$RS_TMP/msg")"; : >"$RS_TMP/msg"; fi
+    printf 'enter open | tab mark | alt-r rename | alt-m move | alt-d delete | alt-a archive\nalt-s sort | alt-f stale filter | esc quit   [%s]%s' "$line" "$msg"
+}
+
+cmd_preview() {
+    local id="$1" cache="$RS_TMP/prev-$1"
+    [[ "$id" == "x" ]] && return
+    field "$id" '
+        "Title:    \(.title // "(untitled)")",
+        "Dir:      \(.location.directory)",
+        "Agent:    \(.agent // "-")  \(.model.id // "")",
+        "Tokens:   in \(.tokens.input) / out \(.tokens.output)",
+        "Cost:     $\(.cost)",
+        "Created:  \(.time.created / 1000 | strflocaltime("%Y-%m-%d %H:%M"))",
+        "Updated:  \(.time.updated / 1000 | strflocaltime("%Y-%m-%d %H:%M"))",
+        "ID:       \(.id)"'
+    [[ -d "$(field "$id" '.location.directory')" ]] || echo "${RED}Directory no longer exists${RESET}"
+    echo; echo "${CYAN}First message${RESET}"
+    if [[ ! -f "$cache" ]]; then
+        api session.message.list --param sessionID="$id" --param limit=20 --param order=asc 2>/dev/null |
+            jq -r '[.data[] | select(.type == "user")][0].text // "(none)"' | head -n 25 >"$cache"
+    fi
+    cat "$cache"
+}
+
+cmd_open() {
+    local id="$1" dir
+    dir=$(field "$id" '.location.directory')
+    if [[ ! -d "$dir" ]]; then
+        echo "Cannot open: directory missing. Use alt-m to move it." >"$RS_TMP/msg"; return
+    fi
+    ( cd "$dir" && WAYLAND_DISPLAY=wayland-0 setsid -f kitty --class opencode -e opencode -s "$id" >/dev/null 2>&1 )
+    echo "Opened: $(field "$id" '.title')" >"$RS_TMP/msg"
+}
+
+cmd_rename() {
+    local id="$1" cur new
+    cur=$(field "$id" '.title // ""')
+    read -e -r -i "$cur" -p "New title: " new </dev/tty
+    [[ -z "$new" || "$new" == "$cur" ]] && return
+    if api session.update --param sessionID="$id" -d "$(jq -nc --arg t "$new" '{title: $t}')" >/dev/null; then
+        echo "Renamed." >"$RS_TMP/msg"
+    else
+        pause "Rename failed. Press any key..."
+    fi
+}
+
+cmd_move() {
+    local id="$1" cur new
+    cur=$(field "$id" '.location.directory')
+    echo "Session: $(field "$id" '.title')"
+    read -e -r -i "$cur" -p "New directory: " new </dev/tty
+    new="${new/#\~/$HOME}"
+    [[ -z "$new" || "$new" == "$cur" ]] && return
+    if [[ ! -d "$new" ]]; then pause "Directory does not exist: $new. Press any key..."; return; fi
+    if api session.move --param sessionID="$id" -d "$(jq -nc --arg d "$new" '{directory: $d}')" >/dev/null; then
+        echo "Moved." >"$RS_TMP/msg"
+    else
+        pause "Move failed. Press any key..."
+    fi
+}
+
+cmd_delete() {
+    local id ok=0 fail=0 ans
+    echo "${RED}Delete ${#} session(s)?${RESET}"
+    for id in "$@"; do echo "  - $(field "$id" '.title // "(untitled)"')  ($(short "$(field "$id" '.location.directory')"))"; done
+    read -r -n 1 -p "[y/N] " ans </dev/tty; echo
+    [[ "$ans" == "y" || "$ans" == "Y" ]] || { echo "Canceled." >"$RS_TMP/msg"; return; }
+    for id in "$@"; do
+        if api session.remove --param sessionID="$id" >/dev/null 2>&1; then ((ok++)); else ((fail++)); fi
+    done
+    echo "Deleted $ok, failed $fail." >"$RS_TMP/msg"
+}
+
+cmd_archive() {
+    local id ok=0
+    for id in "$@"; do
+        api session.update --param sessionID="$id" -d '{"archived":true}' >/dev/null 2>&1 && ((ok++))
+    done
+    echo "Archived $ok." >"$RS_TMP/msg"
+}
+
+cmd_toggle() {
+    case "$1" in
+        sort)   [[ $(<"$RS_TMP/sort") == recent ]] && echo dir >"$RS_TMP/sort" || echo recent >"$RS_TMP/sort" ;;
+        filter) [[ $(<"$RS_TMP/filter") == all ]] && echo stale >"$RS_TMP/filter" || echo all >"$RS_TMP/filter" ;;
+    esac
+}
+
+# ── entry point ──────────────────────────────────────────────────────────────
+
+if [[ "${1:-}" == --cb ]]; then
+    shift; cb="$1"; shift
+    "cmd_$cb" "$@"
+    exit 0
+fi
+
+for dep in opencode jq fzf; do
+    command -v "$dep" >/dev/null || { echo "Missing dependency: $dep" >&2; exit 1; }
 done
 
-clear
-echo -e "${CYAN}────────────────────────────────────────────────────────${RESET}"
-echo -e "  ${BOLD}Done.${RESET}"
-echo -e "  Reviewed: ${total}  |  ${GREEN}Opened: ${opened}${RESET}  ${RED}Deleted: ${deleted}${RESET}  Skipped: ${skipped}"
-echo -e "${CYAN}────────────────────────────────────────────────────────${RESET}"
+mkdir -p /tmp/opencode
+RS_TMP=$(mktemp -d /tmp/opencode/review-XXXXXX)
+trap 'rm -rf "$RS_TMP"' EXIT
+export RS_TMP
+echo recent >"$RS_TMP/sort"
+[[ "${1:-}" == --stale ]] && echo stale >"$RS_TMP/filter" || echo all >"$RS_TMP/filter"
+: >"$RS_TMP/msg"
+
+cb() { printf '%s --cb' "$SELF"; }
+RELOAD="reload($(cb) list)+transform-header($(cb) header)"
+
+"$SELF" --cb list | fzf \
+    --ansi --multi --reverse --no-mouse \
+    --delimiter=$'\t' --with-nth=2 \
+    --prompt='sessions> ' \
+    --header="$("$SELF" --cb header)" \
+    --preview="$(cb) preview {1}" --preview-window='right:45%:wrap' \
+    --bind "enter:execute-silent($(cb) open {1})+transform-header($(cb) header)" \
+    --bind "alt-r:execute($(cb) rename {1})+$RELOAD" \
+    --bind "alt-m:execute($(cb) move {1})+$RELOAD" \
+    --bind "alt-d:execute($(cb) delete {+1})+$RELOAD" \
+    --bind "alt-a:execute-silent($(cb) archive {+1})+$RELOAD" \
+    --bind "alt-s:execute-silent($(cb) toggle sort)+$RELOAD" \
+    --bind "alt-f:execute-silent($(cb) toggle filter)+$RELOAD"
