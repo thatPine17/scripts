@@ -262,7 +262,7 @@ key() { printf 'transform(%s key %s {1} {+1})' "$(cb)" "$1"; }
     --ansi --multi --reverse --no-mouse --cycle --track --id-nth=1 \
     --delimiter=$'\t' --with-nth=2 \
     --prompt="$("$SELF" --cb prompt)" \
-    --header='enter open | tab mark | ^r rename | ^v move | ^d delete | ^a archive | ^s sort | ^f stale | esc quit' \
+    --header=$'enter open | tab mark | esc quit\n^r rename | ^v move | ^d delete\n^a archive | ^s sort | ^f stale filter' \
     --preview="$(cb) preview {1}" --preview-window='right:45%:wrap' \
     --bind "enter:$(key enter)" \
     --bind "esc:$(key esc)" \
