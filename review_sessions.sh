@@ -148,7 +148,11 @@ cmd_delete() {
 }
 
 cmd_archive() {
-    local id ok=0
+    local id ok=0 ans
+    echo "${YELLOW}Archive ${#} session(s)?${RESET}"
+    for id in "$@"; do echo "  - $(field "$id" '.title // "(untitled)"')  ($(short "$(field "$id" '.location.directory')"))"; done
+    read -r -n 1 -p "[y/N] " ans </dev/tty; echo
+    [[ "$ans" == "y" || "$ans" == "Y" ]] || { echo "Canceled." >"$RS_TMP/msg"; return; }
     for id in "$@"; do
         api session.update --param sessionID="$id" -d '{"archived":true}' >/dev/null 2>&1 && ((ok++))
     done
@@ -195,6 +199,6 @@ RELOAD="reload($(cb) list)+transform-header($(cb) header)"
     --bind "alt-r:execute($(cb) rename {1})+$RELOAD" \
     --bind "alt-m:execute($(cb) move {1})+$RELOAD" \
     --bind "alt-d:execute($(cb) delete {+1})+$RELOAD" \
-    --bind "alt-a:execute-silent($(cb) archive {+1})+$RELOAD" \
+    --bind "alt-a:execute($(cb) archive {+1})+$RELOAD" \
     --bind "alt-s:execute-silent($(cb) toggle sort)+$RELOAD" \
     --bind "alt-f:execute-silent($(cb) toggle filter)+$RELOAD"
