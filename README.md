@@ -25,6 +25,7 @@ A collection of personal Linux scripts (KDE Plasma + Wayland). Run
 | `scrcpy-wifi.sh` | Mirror the phone with `scrcpy` over Wi-Fi/Tailscale (no USB). Tries the fixed port `phone:5555` first (set up at phone boot by `phone/adb-5555.sh`, see [Phone adb on port 5555](#phone-adb-on-port-5555)); if that fails it falls back to scanning `phone` for the random Wireless debugging port. Default bitrate 8M (`BITRATE=24M scrcpy-wifi.sh` to override). |
 | `todo-open` | Open the to-do list. |
 | `voxtype-record.sh` | Crash-safe voice-to-text bound to Alt+D. Records to `/tmp`, transcribes with `voxtype transcribe`, pastes, deletes the audio only on success. See [Voice-to-text](#voice-to-text-voxtype-recordsh). |
+| `review_sessions.sh` | Interactive fzf browser for OpenCode 2.x sessions. See [Session reviewer](#session-reviewer-review_sessionssh). |
 | `focus.py` (`bin/focus`) | Focus mode. `focus start 90m` blocks distracting sites and kills distracting apps until the timer ends; `focus stop` ends it immediately. See [Focus mode](#focus-mode). |
 
 ## Background daemons
@@ -34,7 +35,45 @@ A collection of personal Linux scripts (KDE Plasma + Wayland). Run
 | `second_cursor.py` | Dual-mouse daemon — two independent mice, virtual cursor overlay, gaming toggle. |
 | `cursor_overlay.py` | Qt overlay rendering the second cursor. |
 | `vs-backup.py` | Vintage Story auto-backup daemon (compressed, periodic, retention). |
-| `review_sessions.sh` | Query the local OpenCode DB and resume active project sessions. |
+
+## Session reviewer (review_sessions.sh)
+
+Browse, tidy and reopen OpenCode sessions from one searchable fzf list. Run
+`review_sessions.sh`, or `review_sessions.sh --stale` to start with only empty
+sessions and sessions whose directory no longer exists.
+
+| Key | Action |
+|---|---|
+| type | filter the list |
+| `Tab` | mark several sessions (delete and archive apply to all marked) |
+| `Enter` | open in a new kitty window (`kitty --class opencode`); the list stays open |
+| `Ctrl-r` | rename (edit the title in the search box, `Enter` saves, `Esc` cancels) |
+| `Ctrl-v` | move to another directory (must exist; `Enter` saves, `Esc` cancels) |
+| `Ctrl-d` | delete, after a `y/N` confirmation in the footer |
+| `Ctrl-a` | archive, after a `y/N` confirmation (reversible) |
+| `Ctrl-s` | sort by recent or by directory |
+| `Ctrl-f` | show only empty sessions and sessions with a missing directory |
+| `Esc` / `Ctrl-c` | quit |
+
+The right pane shows the session's details and its first user message.
+Dim rows are empty sessions; `[dir missing]` marks sessions whose directory is gone.
+
+How it works and things to know:
+
+- Needs `opencode` (2.x), `jq` and `fzf`. Everything goes through `opencode api`
+  (`session.list`, `session.update`, `session.move`, `session.remove`); the
+  SQLite database is never read or written directly.
+- Lists root sessions only (no sub-agent sessions), up to 2000, and warns if it
+  hits that limit. Archived sessions are hidden and there is no key to
+  unarchive them. Restore one with
+  `opencode api session.update --param sessionID=<id> -d '{"archived":false}'`.
+- Rename, move and archive bump a session's "last updated" time, so it jumps to
+  the top of the "recent" sort.
+- No tab-completion when typing a directory for a move. In a confirmation, any
+  key other than `y` cancels.
+- Scratch state lives in `/tmp/opencode/review-XXXXXX` and is removed on exit.
+- Opening a session `cd`s into its directory and sets
+  `WAYLAND_DISPLAY=wayland-0`, like the `opk` alias in `~/.bash_aliases`.
 
 ## Phone adb on port 5555
 
