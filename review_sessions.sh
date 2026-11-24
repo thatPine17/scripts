@@ -8,7 +8,7 @@
 #   --stale   start with only empty sessions and sessions whose directory is gone
 #
 # Keys: enter open | tab mark | ctrl-r rename | ctrl-o move | ctrl-d delete |
-#       ctrl-e archive | ctrl-s sort | ctrl-l stale filter | esc quit
+#       ctrl-a archive | ctrl-s sort | ctrl-f stale filter | esc quit
 
 set -uo pipefail
 
@@ -74,7 +74,7 @@ cmd_header() {
     sort=$(<"$RS_TMP/sort"); filter=$(<"$RS_TMP/filter")
     line="sort: $sort | filter: $filter"
     if [[ -s "$RS_TMP/msg" ]]; then msg=$'\n'"$(<"$RS_TMP/msg")"; : >"$RS_TMP/msg"; fi
-    printf 'enter open | tab mark | ctrl-r rename | ctrl-o move | ctrl-d delete | ctrl-e archive\nctrl-s sort | ctrl-l stale filter | esc quit   [%s]%s' "$line" "$msg"
+    printf 'enter open | tab mark | ctrl-r rename | ctrl-o move | ctrl-d delete | ctrl-a archive\nctrl-s sort | ctrl-f stale filter | esc quit   [%s]%s' "$line" "$msg"
 }
 
 cmd_preview() {
@@ -199,6 +199,6 @@ RELOAD="reload($(cb) list)+transform-header($(cb) header)"
     --bind "ctrl-r:execute($(cb) rename {1})+$RELOAD" \
     --bind "ctrl-o:execute($(cb) move {1})+$RELOAD" \
     --bind "ctrl-d:execute($(cb) delete {+1})+$RELOAD" \
-    --bind "ctrl-e:execute($(cb) archive {+1})+$RELOAD" \
+    --bind "ctrl-a:execute($(cb) archive {+1})+$RELOAD" \
     --bind "ctrl-s:execute-silent($(cb) toggle sort)+$RELOAD" \
-    --bind "ctrl-l:execute-silent($(cb) toggle filter)+$RELOAD"
+    --bind "ctrl-f:execute-silent($(cb) toggle filter)+$RELOAD"
