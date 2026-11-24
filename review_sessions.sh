@@ -190,7 +190,7 @@ cb() { printf '%s --cb' "$SELF"; }
 RELOAD="reload($(cb) list)+transform-header($(cb) header)"
 
 "$SELF" --cb list | fzf \
-    --ansi --multi --reverse --no-mouse \
+    --ansi --multi --reverse --no-mouse --cycle \
     --delimiter=$'\t' --with-nth=2 \
     --prompt='sessions> ' \
     --header="$("$SELF" --cb header)" \
