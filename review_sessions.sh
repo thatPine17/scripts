@@ -7,7 +7,7 @@
 # Usage: review_sessions.sh [--stale]
 #   --stale   start with only empty sessions and sessions whose directory is gone
 #
-# Keys: enter open | tab mark | ctrl-r rename | ctrl-o move | ctrl-d delete |
+# Keys: enter open | tab mark | ctrl-r rename | ctrl-v move | ctrl-d delete |
 #       ctrl-a archive | ctrl-s sort | ctrl-f stale filter | esc quit
 
 set -uo pipefail
@@ -74,7 +74,7 @@ cmd_header() {
     sort=$(<"$RS_TMP/sort"); filter=$(<"$RS_TMP/filter")
     line="sort: $sort | filter: $filter"
     if [[ -s "$RS_TMP/msg" ]]; then msg=$'\n'"$(<"$RS_TMP/msg")"; : >"$RS_TMP/msg"; fi
-    printf 'enter open | tab mark | ctrl-r rename | ctrl-o move | ctrl-d delete | ctrl-a archive\nctrl-s sort | ctrl-f stale filter | esc quit   [%s]%s' "$line" "$msg"
+    printf 'enter open | tab mark | ctrl-r rename | ctrl-v move | ctrl-d delete | ctrl-a archive\nctrl-s sort | ctrl-f stale filter | esc quit   [%s]%s' "$line" "$msg"
 }
 
 cmd_preview() {
@@ -102,7 +102,7 @@ cmd_open() {
     local id="$1" dir
     dir=$(field "$id" '.location.directory')
     if [[ ! -d "$dir" ]]; then
-        echo "Cannot open: directory missing. Use ctrl-o to move it." >"$RS_TMP/msg"; return
+        echo "Cannot open: directory missing. Use ctrl-v to move it." >"$RS_TMP/msg"; return
     fi
     ( cd "$dir" && WAYLAND_DISPLAY=wayland-0 setsid -f kitty --class opencode -e opencode -s "$id" >/dev/null 2>&1 )
     echo "Opened: $(field "$id" '.title')" >"$RS_TMP/msg"
@@ -197,7 +197,7 @@ RELOAD="reload($(cb) list)+transform-header($(cb) header)"
     --preview="$(cb) preview {1}" --preview-window='right:45%:wrap' \
     --bind "enter:execute-silent($(cb) open {1})+transform-header($(cb) header)" \
     --bind "ctrl-r:execute($(cb) rename {1})+$RELOAD" \
-    --bind "ctrl-o:execute($(cb) move {1})+$RELOAD" \
+    --bind "ctrl-v:execute($(cb) move {1})+$RELOAD" \
     --bind "ctrl-d:execute($(cb) delete {+1})+$RELOAD" \
     --bind "ctrl-a:execute($(cb) archive {+1})+$RELOAD" \
     --bind "ctrl-s:execute-silent($(cb) toggle sort)+$RELOAD" \
