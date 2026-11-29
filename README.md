@@ -15,6 +15,7 @@ A collection of personal Linux scripts (KDE Plasma + Wayland). Run
 | `commands.sh` | Menu of handy shell command snippets (copy to clipboard). |
 | `transcribe_videos` | Generate `.srt` subtitles via `faster_whisper` (AI) from video or audio files. `transcribe_videos [FILE...] [--out-dir DIR] [--model small] [--device cuda] [--lang xx]`; with no files it processes every media file in the current directory. Skips files that already have an `.srt`. |
 | `ytmedia` | Text and images from a YouTube video for AI agents. See [ytmedia](#ytmedia). |
+| `anki-cards` | Shim for the anki-cards flashcard pipeline (DB, review UI, Anki sync). Code and docs in `~/repos/anki-cards`. |
 | `video-compress.sh` | Batch H.265 video compression with resize/audio options. |
 | `migrate.sh` | Migrate Minecraft mods/saves/configs between Prism Launcher instances. |
 | `grub_switcher.sh` | Switch between installed GRUB themes. |

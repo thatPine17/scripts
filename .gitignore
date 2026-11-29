@@ -33,6 +33,7 @@
 !voxtype-tray.sh
 !vs-backup.py
 !ytmedia
+!anki-cards
 
 # phone/ (scripts that run on the phone, not the desktop)
 !phone/adb-5555.sh

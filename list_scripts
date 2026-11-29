@@ -42,6 +42,11 @@ INFO = {
         "desc": "Pulls a YouTube video's metadata, timestamped transcript (subtitles, else whisper) or frames to /tmp/opencode/youtube-<id>/. Built for AI agents.",
         "type": "command"
     },
+    "anki-cards": {
+        "usage": "anki-cards batch|source|map|card|lint|review|stats|sync|pull|serve ...",
+        "desc": "Agent-made Anki flashcards: knowledge map, cards, reviewer verdicts, review UI and AnkiConnect sync. Code in ~/repos/anki-cards.",
+        "type": "command"
+    },
     "vba_extract.py": {
         "usage": "vba_extract.py <file.xlsm>",
         "desc": "Extracts VBA macro binary files (vbaProject.bin) from Excel .xlsm files.",
