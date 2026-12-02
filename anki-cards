@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
 # anki-cards - agent-made Anki flashcards (DB, review UI, AnkiConnect sync).
-# The code lives in ~/repos/anki-cards; this shim only puts it on PATH.
+# The code lives in ~/repos/services/victus/anki-cards; this shim only puts it on PATH.
 exec python3 -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from anki_cards.cli import main; main()' \
-  "$HOME/repos/anki-cards" "$@"
+  "$HOME/repos/services/victus/anki-cards" "$@"

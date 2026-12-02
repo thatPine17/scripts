@@ -44,7 +44,7 @@ INFO = {
     },
     "anki-cards": {
         "usage": "anki-cards batch|source|map|card|lint|review|stats|sync|pull|serve ...",
-        "desc": "Agent-made Anki flashcards: knowledge map, cards, reviewer verdicts, review UI and AnkiConnect sync. Code in ~/repos/anki-cards.",
+        "desc": "Agent-made Anki flashcards: knowledge map, cards, reviewer verdicts, review UI and AnkiConnect sync. Code in ~/repos/services/victus/anki-cards.",
         "type": "command"
     },
     "vba_extract.py": {
