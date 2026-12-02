@@ -26,7 +26,6 @@
 !second_cursor.py
 !ssh_phone.sh
 !toggle_focus.sh
-!todo-open
 !transcribe_videos
 !video-compress.sh
 !voxtype-record.sh
@@ -45,9 +44,6 @@
 !bin/sendkey
 !bin/slack
 
-# todo/
-!todo/todo
-!todo/todo.py
 
 # 5. Explicitly excluded (third-party clones / nested repos)
 minegrub-theme/
