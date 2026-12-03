@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# adib-sync - log in to ADIB online banking yourself; it reads the covered card and account
+# transaction tables and sends them to the finance app. Weekly reminder via qc-agent.
+# The code lives in ~/repos/services/moon/finance/tools/adib_sync; this shim only puts it on PATH.
+dir="$HOME/repos/services/moon/finance/tools/adib_sync"
+exec "$dir/.venv/bin/python" "$dir/adib_sync.py" "$@"

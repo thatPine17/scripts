@@ -42,6 +42,11 @@ INFO = {
         "desc": "Pulls a YouTube video's metadata, timestamped transcript (subtitles, else whisper) or frames to /tmp/opencode/youtube-<id>/. Built for AI agents.",
         "type": "command"
     },
+    "adib-sync": {
+        "usage": "adib-sync sync [--only card|account] [--dry-run] | remind | record",
+        "desc": "You log in to ADIB online banking (phone 2FA); it reads the covered card and account transaction tables month by month and sends them to the finance app. Code in ~/repos/services/moon/finance/tools/adib_sync.",
+        "type": "command"
+    },
     "anki-cards": {
         "usage": "anki-cards batch|source|map|card|lint|review|stats|sync|pull|serve ...",
         "desc": "Agent-made Anki flashcards: knowledge map, cards, reviewer verdicts, review UI and AnkiConnect sync. Code in ~/repos/services/victus/anki-cards.",

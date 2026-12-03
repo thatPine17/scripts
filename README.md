@@ -16,6 +16,7 @@ A collection of personal Linux scripts (KDE Plasma + Wayland). Run
 | `transcribe_videos` | Generate `.srt` subtitles via `faster_whisper` (AI) from video or audio files. `transcribe_videos [FILE...] [--out-dir DIR] [--model small] [--device cuda] [--lang xx]`; with no files it processes every media file in the current directory. Skips files that already have an `.srt`. |
 | `ytmedia` | Text and images from a YouTube video for AI agents. See [ytmedia](#ytmedia). |
 | `anki-cards` | Shim for the anki-cards flashcard pipeline (DB, review UI, Anki sync). Code and docs in `~/repos/anki-cards`. |
+| `adib-sync` | Shim for the finance app's ADIB online banking sync: `adib-sync sync` (you log in with the phone 2FA; it reads the covered card and account transaction tables and sends them to finance), `remind`, `record`. Code and docs in `~/repos/services/moon/finance` (`tools/adib_sync`). |
 | `video-compress.sh` | Batch H.265 video compression with resize/audio options. |
 | `migrate.sh` | Migrate Minecraft mods/saves/configs between Prism Launcher instances. |
 | `grub_switcher.sh` | Switch between installed GRUB themes. |
