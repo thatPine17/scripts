@@ -17,6 +17,7 @@ A collection of personal Linux scripts (KDE Plasma + Wayland). Run
 | `ytmedia` | Text and images from a YouTube video for AI agents. See [ytmedia](#ytmedia). |
 | `anki-cards` | Shim for the anki-cards flashcard pipeline (DB, review UI, Anki sync). Code and docs in `~/repos/anki-cards`. |
 | `adib-sync` | Shim for the finance app's ADIB online banking sync: `adib-sync sync` (you log in with the phone 2FA; it reads the covered card and account transaction tables and sends them to finance), `remind`, `record`. Code and docs in `~/repos/services/moon/finance` (`tools/adib_sync`). |
+| `hc` | Manage healthchecks.io checks: status, add, pause, delete, ping history, and `apply` from a file. See [hc](#hc). |
 | `video-compress.sh` | Batch H.265 video compression with resize/audio options. |
 | `migrate.sh` | Migrate Minecraft mods/saves/configs between Prism Launcher instances. |
 | `grub_switcher.sh` | Switch between installed GRUB themes. |
@@ -171,6 +172,37 @@ second, while a session is active, the daemon:
 |---|---|
 | `todo/todo` | Launcher for the TUI. |
 | `todo/todo.py` | Fast terminal to-do list app (plain-text, sync-friendly data). |
+
+## hc
+
+| Command | What it does |
+|---|---|
+| `hc list` | Every check with status, period, grace and last ping. |
+| `hc add NAME --every 5m [--grace 1h] [--channels a,b]` | Create a check (default: all integrations). |
+| `hc pause NAME` / `hc resume NAME` / `hc rm NAME` | `rm` asks first (`--yes` skips). |
+| `hc log NAME` | Recent pings. |
+| `hc url NAME` | Print the ping URL. It is a secret. |
+| `hc channels` | Notification integrations. |
+| `hc apply [--dry-run]` | Create or update checks from `~/.config/hc/checks.toml`. |
+| `hc export` | Print the existing checks in that format. |
+
+The key is `HC_API_KEY` in `~/.config/hc/env` (mode 600), a **read-write** key from the project
+settings. `checks.toml` is tracked in the private dotfiles repo; never add `env` to it.
+
+```toml
+[[check]]
+name = "moon-alive"
+slug = "moon-alive"
+every = "5m"          # or: schedule = "30 4 * * *" and tz = "Asia/Dubai"
+grace = "15m"
+channels = ["name"]   # optional; omitted = all integrations for a new check
+```
+
+Known limitations:
+- Integrations (email, ntfy, ...) can only be added on the website. `channels` needs them to be named.
+- `apply` matches checks by name and never deletes, so renaming an entry creates a second check.
+- Fields left out of an entry are not touched.
+- Free accounts are limited to 20 checks. One key covers one project.
 
 ## `bin/` wrappers
 

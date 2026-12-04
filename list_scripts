@@ -72,6 +72,11 @@ INFO = {
         "desc": "Focus mode: blocks Discord/TETR.IO/Steam web in /etc/hosts and kills Steam, Steam games, WebCord, TETR.IO and r2modman until the timer ends. Needs the focus.service daemon (focus install).",
         "type": "command"
     },
+    "hc": {
+        "usage": "hc list|add|pause|resume|rm|log|url|channels|apply|export",
+        "desc": "Manages healthchecks.io checks from the terminal; 'hc apply' syncs ~/.config/hc/checks.toml.",
+        "type": "command"
+    },
     "list_scripts": {
         "usage": "list_scripts",
         "desc": "Displays this menu listing all your custom scripts and what they do.",

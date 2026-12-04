@@ -18,6 +18,7 @@
 !focus.service
 !grub-fake-os
 !grub_switcher.sh
+!hc
 !list_scripts
 !migrate.sh
 !moonlight.sh
