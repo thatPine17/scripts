@@ -15,7 +15,7 @@ A collection of personal Linux scripts (KDE Plasma + Wayland). Run
 | `commands.sh` | Menu of handy shell command snippets (copy to clipboard). |
 | `transcribe_videos` | Generate `.srt` subtitles via `faster_whisper` (AI) from video or audio files. `transcribe_videos [FILE...] [--out-dir DIR] [--model small] [--device cuda] [--lang xx]`; with no files it processes every media file in the current directory. Skips files that already have an `.srt`. |
 | `ytmedia` | Text and images from a YouTube video for AI agents. See [ytmedia](#ytmedia). |
-| `anki-cards` | Shim for the anki-cards flashcard pipeline (DB, review UI, Anki sync). Code and docs in `~/repos/anki-cards`. |
+| `anki-cards` | Shim for the anki-cards flashcard pipeline (DB, review UI, Anki sync). Code and docs in `~/repos/services/victus/anki-cards`. |
 | `adib-sync` | Shim for the finance app's ADIB online banking sync: `adib-sync sync` (you log in with the phone 2FA; it reads the covered card and account transaction tables and sends them to finance), `remind`, `record`. Code and docs in `~/repos/services/moon/finance` (`tools/adib_sync`). |
 | `hc` | Manage healthchecks.io checks: status, add, pause, delete, ping history, and `apply` from a file. See [hc](#hc). |
 | `video-compress.sh` | Batch H.265 video compression with resize/audio options. |
@@ -27,7 +27,6 @@ A collection of personal Linux scripts (KDE Plasma + Wayland). Run
 | `moonlight.sh` | Wake the old laptop via WoL and launch Moonlight streaming. |
 | `auto-scrcpy.sh` | Auto-launch `scrcpy` when an Android device connects via USB. |
 | `scrcpy-wifi.sh` | Mirror the phone with `scrcpy` over Wi-Fi/Tailscale (no USB). Tries the fixed port `phone:5555` first (set up at phone boot by `phone/adb-5555.sh`, see [Phone adb on port 5555](#phone-adb-on-port-5555)); if that fails it falls back to scanning `phone` for the random Wireless debugging port. Default bitrate 8M (`BITRATE=24M scrcpy-wifi.sh` to override). |
-| `todo-open` | Open the to-do list. |
 | `voxtype-record.sh` | Crash-safe voice-to-text bound to Alt+D. Records to `/tmp`, transcribes with `voxtype transcribe`, pastes, deletes the audio only on success. See [Voice-to-text](#voice-to-text-voxtype-recordsh). |
 | `review_sessions.sh` | Interactive fzf browser for OpenCode 2.x sessions. See [Session reviewer](#session-reviewer-review_sessionssh). |
 | `focus.py` (`bin/focus`) | Focus mode. `focus start 90m` blocks distracting sites and kills distracting apps until the timer ends; `focus stop` ends it immediately. See [Focus mode](#focus-mode). |
@@ -77,7 +76,7 @@ How it works and things to know:
   key other than `y` cancels.
 - Scratch state lives in `/tmp/opencode/review-XXXXXX` and is removed on exit.
 - Opening a session `cd`s into its directory and sets
-  `WAYLAND_DISPLAY=wayland-0`, like the `opk` alias in `~/.bash_aliases`.
+  `WAYLAND_DISPLAY=wayland-0`, like the `opk` alias in `~/.config/bash/aliases`.
 
 ## Phone adb on port 5555
 
@@ -165,13 +164,6 @@ second, while a session is active, the daemon:
   starts again and sees the session has expired.
 - Matching is by process name and Steam markers, so a renamed binary or a web
   version of an app is only caught by the hosts block.
-
-## Todo (TUI)
-
-| Path | Description |
-|---|---|
-| `todo/todo` | Launcher for the TUI. |
-| `todo/todo.py` | Fast terminal to-do list app (plain-text, sync-friendly data). |
 
 ## hc
 
@@ -277,9 +269,12 @@ on disk and prints only a short summary. Used by the `youtube-media` skill.
 | `ytmedia info URL` | Title, duration, chapters, subtitle availability, and which path `transcript` will take. |
 | `ytmedia transcript URL [--lang xx] [--whisper] [--model small] [--device cuda] [--yes-long] [--force]` | Writes a timestamped transcript. Uses manual subtitles, else auto-captions, else downloads audio and runs `transcribe_videos`. |
 | `ytmedia frames URL --at TIME [--count N] [--every S] [--height 480] [--sheet]` | JPEG frames at timestamps (only those moments are fetched). `--sheet` tiles them into one contact sheet. Max 24 frames. |
+| `ytmedia download URL --out DIR [--height 720] [--lang xx] [--whisper] [--yes-long] [--no-transcript] [--clean]` | Saves the mp4 and a cleaned `.transcript.txt` into `DIR` (outside `/tmp`). Fetches only one subtitle language. |
 | `ytmedia clean URL\|ID` | Deletes the working directory. |
 
-Output is in `/tmp/opencode/youtube-<videoId>/` (deterministic): `transcript.txt`
+Set `YTDLP_BIN=/path/to/yt-dlp` to use a different yt-dlp, e.g. the nightly build.
+
+Working files are in `/tmp/opencode/youtube-<videoId>/` (deterministic): `transcript.txt`
 (`[HH:MM:SS] paragraph`, one per ~30 s, `## Chapter` headings), `chapters/NN-title.txt`,
 `frames/*.jpg`, `raw.srt`, `info.json`. Results are cached; `--force` regenerates.
 
@@ -291,4 +286,8 @@ Known limits:
 - Whisper on videos over 60 minutes is refused unless `--yes-long` is given (it is slow).
 - Silent or music-only videos give a "no speech found" error.
 - Age-gated, private or members-only videos fail in yt-dlp. Playlists are ignored (one video per call).
-- Depends on `yt-dlp` and `ffmpeg`; yt-dlp needs updating when YouTube changes.
+- Depends on `yt-dlp` and `ffmpeg`; yt-dlp needs updating when YouTube changes. When every
+  video fails with "This video is not available" and the output mentions a challenge solver,
+  the system yt-dlp is too old for YouTube's current player: use the nightly build via
+  `YTDLP_BIN` (download `yt_dlp_linux` from github.com/yt-dlp/yt-dlp-nightly-builds).
+  `ytmedia` prints this hint itself.

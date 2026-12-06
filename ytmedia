@@ -5,7 +5,10 @@ Subcommands:
   info <url>        metadata: title, duration, chapters, available subtitles
   transcript <url>  timestamped transcript on disk (subtitles, else audio -> whisper)
   frames <url>      JPEG frames at given timestamps (only the needed bits are fetched)
+  download <url>    save the mp4 + cleaned transcript into --out DIR (outside /tmp)
   clean <url|id>    delete the working directory
+
+Set YTDLP_BIN=/path/to/yt-dlp to use a different yt-dlp (e.g. the nightly build).
 
 Everything is written to /tmp/opencode/youtube-<videoId>/ (deterministic, so the
 path can always be re-derived) and only a SHORT summary is printed, so large
@@ -24,6 +27,7 @@ ROOT = "/tmp/opencode"
 TRANSCRIBE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "transcribe_videos")
 LONG_SECONDS = 3600  # whisper on anything longer needs --yes-long
 PARA_SECONDS = 30  # one timestamp per this many seconds of speech
+YTDLP = os.environ.get("YTDLP_BIN", "yt-dlp")  # override to use e.g. a nightly binary
 ID_RE = re.compile(r"(?:v=|youtu\.be/|/shorts/|/embed/|/live/)([A-Za-z0-9_-]{11})")
 
 
@@ -34,6 +38,18 @@ def die(msg, code=1):
 
 def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+def ytdlp_error(stderr):
+    """Condense yt-dlp stderr: keep ERROR lines and challenge-solver (jsc/n challenge)
+    warnings, which are the usual root cause of a misleading 'not available'."""
+    lines = [ln.strip() for ln in stderr.splitlines()]
+    key = [ln[:300] for ln in lines if ln.startswith("ERROR") or "challenge" in ln.lower() or "[jsc" in ln]
+    msg = "\n".join(key) if key else "\n".join(lines)[-600:]
+    if any("challenge" in k.lower() for k in key) and any(k.startswith("ERROR") for k in key):
+        msg += (f"\nhint: the JS challenge solver failed, so 'not available' is probably misleading. "
+                f"Try a newer yt-dlp (nightly) via YTDLP_BIN=/path/to/yt-dlp (now: {YTDLP}).")
+    return msg
 
 
 def fmt(sec):
@@ -64,7 +80,7 @@ def target_url(s):
 def workdir_for(arg):
     vid = extract_id(arg)
     if vid is None:  # not a recognisable YouTube URL: ask yt-dlp
-        r = run(["yt-dlp", "--no-playlist", "--print", "id", "--", arg])
+        r = run([YTDLP, "--no-playlist", "--print", "id", "--", arg])
         vid = r.stdout.strip().splitlines()[0] if r.returncode == 0 and r.stdout.strip() else None
         if not vid:
             die(f"cannot determine video id: {r.stderr.strip()[-300:]}")
@@ -79,9 +95,9 @@ def get_info(arg, d, refresh=False):
     cache = os.path.join(d, "info.json")
     if os.path.exists(cache) and not refresh:
         return json.load(open(cache))
-    r = run(["yt-dlp", "-J", "--no-playlist", "--skip-download", "--", target_url(arg)])
+    r = run([YTDLP, "-J", "--no-playlist", "--skip-download", "--", target_url(arg)])
     if r.returncode != 0:
-        die("yt-dlp failed:\n" + r.stderr.strip()[-600:])
+        die("yt-dlp failed:\n" + ytdlp_error(r.stderr))
     j = json.loads(r.stdout)
     lang = j.get("language")
     auto = j.get("automatic_captions") or {}
@@ -212,7 +228,7 @@ def download_subs(arg, d, lang, info):
     sd = os.path.join(d, "subs")
     shutil.rmtree(sd, ignore_errors=True)
     os.makedirs(sd)
-    base = ["yt-dlp", "--skip-download", "--no-playlist", "--sub-format", "vtt/srt/best",
+    base = [YTDLP, "--skip-download", "--no-playlist", "--sub-format", "vtt/srt/best",
             "--convert-subs", "srt", "-o", os.path.join(sd, "s.%(ext)s")]
     attempts = []
     if lang in info["manual_subs"] or any(s.startswith(lang + "-") for s in info["manual_subs"]):
@@ -235,7 +251,7 @@ def whisper(arg, d, a, info):
     shutil.rmtree(ad, ignore_errors=True)
     os.makedirs(ad)
     print("downloading audio...", flush=True)
-    r = run(["yt-dlp", "--no-playlist", "-f", "bestaudio", "-x", "--audio-format", "m4a",
+    r = run([YTDLP, "--no-playlist", "-f", "bestaudio", "-x", "--audio-format", "m4a",
              "-o", os.path.join(ad, "audio.%(ext)s"), "--", target_url(arg)])
     audio = os.path.join(ad, "audio.m4a")
     if r.returncode != 0 or not os.path.exists(audio):
@@ -339,11 +355,11 @@ def cmd_frames(a):
         times = [t for t in times if t < info["duration"]]
     if not times:
         die(f"timestamp is beyond the video duration ({fmt(info['duration'])})")
-    r = run(["yt-dlp", "--no-playlist", "-g", "-f",
+    r = run([YTDLP, "--no-playlist", "-g", "-f",
              f"bv*[height<={a.height}]/bv*[height<=720]/b", "--", target_url(a.url)])
     urls = r.stdout.strip().splitlines()
     if r.returncode != 0 or not urls:
-        die("could not get a stream URL:\n" + r.stderr.strip()[-400:])
+        die("could not get a stream URL:\n" + ytdlp_error(r.stderr))
     stream = urls[0]
     fd = os.path.join(d, "frames")
     os.makedirs(fd, exist_ok=True)
@@ -384,6 +400,37 @@ def cmd_frames(a):
     print("frames:")
     for t, p in made:
         print(f"  {fmt(t)}  {p}")
+
+
+# ------------------------------------------------------------------ download
+
+def cmd_download(a):
+    """Save the video file plus a cleaned transcript into a user-chosen directory."""
+    vid, d = workdir_for(a.url)
+    out = os.path.abspath(os.path.expanduser(a.out))
+    os.makedirs(out, exist_ok=True)
+    info = get_info(a.url, d)
+    r = run([YTDLP, "--no-playlist", "-f",
+             f"bv*[height<={a.height}]+ba/b[height<={a.height}]/b",
+             "--merge-output-format", "mp4", "--no-write-subs",
+             "-o", os.path.join(out, "%(title)s [%(id)s].%(ext)s"),
+             "--print", "after_move:filepath", "--", target_url(a.url)])
+    paths = [p for p in r.stdout.strip().splitlines() if p]
+    if r.returncode != 0 or not paths:
+        die("video download failed:\n" + ytdlp_error(r.stderr))
+    video = paths[-1]
+    print(f"video:      {video}")
+    if a.no_transcript:
+        return
+    # only the requested/original language is fetched, never extra tracks
+    t = argparse.Namespace(url=a.url, lang=a.lang, whisper=a.whisper, model="small",
+                           device="cuda", yes_long=a.yes_long, force=False)
+    cmd_transcript(t)
+    dest = os.path.splitext(video)[0] + ".transcript.txt"
+    shutil.copy(os.path.join(d, "transcript.txt"), dest)
+    print(f"transcript: {dest}")
+    if a.clean:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 # ------------------------------------------------------------------ clean
@@ -428,6 +475,17 @@ def main():
     s.add_argument("--height", type=int, default=480, help="max video height to fetch (default 480)")
     s.add_argument("--sheet", action="store_true", help="also tile the frames into one contact sheet")
     s.set_defaults(fn=cmd_frames)
+
+    s = sub.add_parser("download", help="save the video (mp4) and its transcript into a directory")
+    s.add_argument("url")
+    s.add_argument("--out", required=True, help="destination directory (created if missing)")
+    s.add_argument("--height", type=int, default=720, help="max video height (default 720)")
+    s.add_argument("--lang", help="transcript language (default: video's language; only one is fetched)")
+    s.add_argument("--whisper", action="store_true", help="transcribe with whisper instead of subtitles")
+    s.add_argument("--yes-long", action="store_true", help="allow whisper on videos over 60 min")
+    s.add_argument("--no-transcript", action="store_true", help="video only")
+    s.add_argument("--clean", action="store_true", help="delete the /tmp working directory afterwards")
+    s.set_defaults(fn=cmd_download)
 
     s = sub.add_parser("clean", help="delete the working directory for a video")
     s.add_argument("url")
