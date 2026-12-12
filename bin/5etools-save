@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""
+5etools-save — homebrew save sidecar for the 5etools site on moon.
+
+Runs on moon (user unit 5etools-save.service), listens on 127.0.0.1:13004 and is
+reached through Caddy at https://5etools.moon.thatpine.dev/save-brew. A Tampermonkey
+userscript (5etools-homebrew-mirror.user.js) POSTs the editable homebrew doc(s)
+there on every editor save; this writes them as files into the site's homebrew/
+dir (+ index.json toImport), which the site loads automatically. victus pulls that
+dir (5etools-sync) so sync-enemies.py can read it. The editor itself is untouched and
+works fine if this is down (the userscript fire-and-forgets).
+
+Endpoints:
+  GET  /save-brew  -> {"ok": true}   (health)
+  POST /save-brew  -> {"docs": [{"head": {"docIdLocal": ..., "filename": ...},
+                                 "body": {...}}]}
+                       docs is the COMPLETE set of editable brews: one .json per
+                       doc, files whose doc vanished are pruned (via
+                       .grimoire-manifest.json), index.json toImport is updated.
+                       Only files this sidecar created are ever deleted.
+
+Env: ETOOLS_SITE (default ~/apps/5etools/site), ETOOLS_PORT (default 13004).
+"""
+
+from __future__ import annotations
+import json
+import os
+import re
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HOST = "127.0.0.1"
+PORT = int(os.environ.get("ETOOLS_PORT", "13004"))
+TOOLS = Path(os.environ.get("ETOOLS_SITE", "~/apps/5etools/site")).expanduser()
+BREW_DIR = TOOLS / "homebrew"
+INDEX = BREW_DIR / "index.json"
+MANIFEST = BREW_DIR / ".grimoire-manifest.json"
+
+
+def slug(raw: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", (raw or "").lower()).strip("-")
+    return s or "brew"
+
+
+def filename_for(head: dict, body: dict) -> str:
+    if head.get("filename"):
+        base = slug(Path(str(head["filename"])).stem)
+        if base:
+            return f"{base}.json"
+    meta = body.get("_meta") or {}
+    for src in meta.get("sources") or []:
+        for key in ("full", "name", "json"):
+            if src.get(key):
+                return f"{slug(str(src[key]))}.json"
+    return f"brew-{slug(str(head.get('docIdLocal', ''))[:8])}.json"
+
+
+def read_json(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def write_json(path: Path, obj) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, indent="\t", ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def reconcile(docs: list[dict]) -> dict:
+    """Write listed docs, prune stale sidecar files, fix toImport. Returns summary."""
+    BREW_DIR.mkdir(parents=True, exist_ok=True)
+    manifest: dict = read_json(MANIFEST, {})
+    wanted: dict[str, str] = {}  # docIdLocal -> filename
+
+    for doc in docs:
+        head = doc.get("head") or {}
+        body = doc.get("body") or {}
+        doc_id = str(head.get("docIdLocal") or "")
+        if not doc_id or not isinstance(body, dict):
+            continue
+        fname = manifest.get(doc_id)
+        if not fname:
+            # new doc: pick a name that doesn't clobber an unmanaged file
+            fname = filename_for(head, body)
+            stem, i = fname[:-5], 1
+            owned = set(manifest.values())
+            while (BREW_DIR / fname).exists() and fname not in owned:
+                i += 1
+                fname = f"{stem}-{i}.json"
+        write_json(BREW_DIR / fname, body)
+        wanted[doc_id] = fname
+        manifest[doc_id] = fname
+
+    pruned = []
+    for doc_id, fname in list(manifest.items()):
+        if doc_id not in wanted:
+            try:
+                (BREW_DIR / fname).unlink(missing_ok=True)
+                pruned.append(fname)
+            except OSError:
+                pass
+            del manifest[doc_id]
+    write_json(MANIFEST, manifest)
+
+    index = read_json(INDEX, {"toImport": []})
+    imports = [x for x in (index.get("toImport") or []) if isinstance(x, str)]
+    for fname in wanted.values():
+        if fname not in imports:
+            imports.append(fname)
+    for fname in pruned:
+        if fname in imports:
+            imports.remove(fname)
+    index["toImport"] = sorted(imports)
+    # preserve any other index keys (readme etc.)
+    full = read_json(INDEX, {})
+    full["toImport"] = index["toImport"]
+    write_json(INDEX, full)
+
+    return {"written": sorted(wanted.values()), "pruned": sorted(pruned)}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "grimoire-save/1.0"
+
+    def _cors(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+    def _json(self, code: int, obj) -> None:
+        data = json.dumps(obj).encode()
+        self.send_response(code)
+        self._cors()
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._cors()
+        self.end_headers()
+
+    def do_GET(self):
+        if self.path in ("/health", "/", "/save-brew"):
+            self._json(200, {"ok": True, "brewDir": str(BREW_DIR)})
+        else:
+            self._json(404, {"ok": False, "error": "unknown endpoint"})
+
+    def do_POST(self):
+        if self.path != "/save-brew":
+            self._json(404, {"ok": False, "error": "unknown endpoint"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            payload = json.loads(self.rfile.read(length) or b"{}")
+        except Exception as e:
+            self._json(400, {"ok": False, "error": f"bad json: {e}"})
+            return
+        docs = payload.get("docs")
+        if not isinstance(docs, list):
+            self._json(400, {"ok": False, "error": "want {docs: [...]}"})
+            return
+        try:
+            summary = reconcile(docs)
+        except Exception as e:
+            self._json(500, {"ok": False, "error": str(e)})
+            return
+        self._json(200, {"ok": True, **summary})
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write(f"5etools-save: {self.address_string()} {fmt % args}\n")
+
+
+if __name__ == "__main__":
+    if not TOOLS.exists():
+        sys.exit(f"5etools site not at {TOOLS}")
+    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    print(f"5etools-save listening on {HOST}:{PORT} -> {BREW_DIR}", flush=True)
+    srv.serve_forever()

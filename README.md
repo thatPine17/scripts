@@ -16,6 +16,8 @@ A collection of personal Linux scripts (KDE Plasma + Wayland). Run
 | `transcribe_videos` | Generate `.srt` subtitles via `faster_whisper` (AI) from video or audio files. `transcribe_videos [FILE...] [--out-dir DIR] [--model small] [--device cuda] [--lang xx]`; with no files it processes every media file in the current directory. Skips files that already have an `.srt`. |
 | `ytmedia` | Text and images from a YouTube video for AI agents. See [ytmedia](#ytmedia). |
 | `anki-cards` | Shim for the anki-cards flashcard pipeline (DB, review UI, Anki sync). Code and docs in `~/repos/services/victus/anki-cards`. |
+| `bin/5etools-save` | Homebrew save sidecar for the 5etools site on moon (Python, `127.0.0.1:13004`). It runs on moon as `5etools-save.service`, not on victus: copy it to `moon:~/apps/5etools/5etools-save` after changes and restart the unit. Details in SYSTEM.md, "5etools". |
+| `5etools-homebrew-mirror.user.js` | Tampermonkey userscript: posts the 5etools editor's homebrew to `https://5etools.moon.thatpine.dev/save-brew` on every save. Paste it into Tampermonkey by hand after changes. |
 | `adib-sync` | Shim for the finance app's ADIB online banking sync: `adib-sync sync` (you log in with the phone 2FA; it reads the covered card and account transaction tables and sends them to finance), `remind`, `record`. Code and docs in `~/repos/services/moon/finance` (`tools/adib_sync`). |
 | `hc` | Manage healthchecks.io checks: status, add, pause, delete, ping history, and `apply` from a file. See [hc](#hc). |
 | `video-compress.sh` | Batch H.265 video compression with resize/audio options. |
