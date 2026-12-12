@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""chat-tag: set the status tag on an OpenCode chat title.
+
+  chat-tag resolved|pending|clear [--session ID]
+
+Rewrites the leading "[RESOLVED] " / "[PENDING] " of the chat's title (default: the
+current chat, $OPENCODE_SESSION_ID) and leaves the rest of the title unchanged.
+Edits the OpenCode database directly (title column only), so it works from a plain
+shell. Prints the new title. Exit 1 if the session is not found.
+"""
+import os
+import re
+import sqlite3
+import sys
+
+DB = os.path.expanduser("~/.local/share/opencode/opencode.db")
+TAGS = {"resolved": "[RESOLVED] ", "pending": "[PENDING] ", "clear": ""}
+TAG_RE = re.compile(r"^\s*\[(RESOLVED|PENDING)\]\s*", re.I)
+
+
+def main(argv):
+    args = argv[1:]
+    sid = os.environ.get("OPENCODE_SESSION_ID", "")
+    if "--session" in args:
+        i = args.index("--session")
+        try:
+            sid = args[i + 1]
+        except IndexError:
+            sys.exit("chat-tag: --session needs an id")
+        del args[i : i + 2]
+    if len(args) != 1 or args[0] not in TAGS or args[0] in ("-h", "--help"):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    if not re.fullmatch(r"ses_[A-Za-z0-9]+", sid):
+        sys.exit("chat-tag: no session id ($OPENCODE_SESSION_ID unset); pass --session ID")
+
+    db = sqlite3.connect(DB, timeout=10)
+    new = None
+    for table in ("session_v2", "session"):  # current table first, legacy table if it has the row
+        row = db.execute(f"select title from {table} where id=?", (sid,)).fetchone()
+        if row is None:
+            continue
+        base = TAG_RE.sub("", row[0] or "").strip() or "Untitled"
+        new = TAGS[args[0]] + base
+        db.execute(f"update {table} set title=? where id=?", (new, sid))
+    db.commit()
+    if new is None:
+        print(f"chat-tag: session {sid} not found", file=sys.stderr)
+        return 1
+    print(new)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

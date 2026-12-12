@@ -77,6 +77,11 @@ INFO = {
         "desc": "Focus mode: blocks Discord/TETR.IO/Steam web in /etc/hosts and kills Steam, Steam games, WebCord, TETR.IO and r2modman until the timer ends. Needs the focus.service daemon (focus install).",
         "type": "command"
     },
+    "chat-tag": {
+        "usage": "chat-tag resolved|pending|clear [--session ID]",
+        "desc": "Sets the [RESOLVED]/[PENDING] status tag on an OpenCode chat title (current chat by default). Agents run it as their last step.",
+        "type": "command"
+    },
     "save-secret": {
         "usage": "save-secret FILE VAR [--host moon] | FILE --raw | FILE VAR --gen",
         "desc": "Saves one secret into an env/secret file (here or on moon) from a KDE password popup; the value never reaches an agent or shell history. Agents run it themselves.",
