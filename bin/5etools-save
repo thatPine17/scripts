@@ -27,6 +27,7 @@ import json
 import os
 import re
 import sys
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -167,6 +168,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             summary = reconcile(docs)
         except Exception as e:
+            sys.stderr.write(f"5etools-save: save failed: {traceback.format_exc()}\n")
             self._json(500, {"ok": False, "error": str(e)})
             return
         self._json(200, {"ok": True, **summary})
