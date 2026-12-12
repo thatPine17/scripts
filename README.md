@@ -20,6 +20,7 @@ A collection of personal Linux scripts (KDE Plasma + Wayland). Run
 | `5etools-homebrew-mirror.user.js` | Tampermonkey userscript: posts the 5etools editor's homebrew to `https://5etools.moon.thatpine.dev/save-brew` on every save. Paste it into Tampermonkey by hand after changes. |
 | `adib-sync` | Shim for the finance app's ADIB online banking sync: `adib-sync sync` (you log in with the phone 2FA; it reads the covered card and account transaction tables and sends them to finance), `remind`, `record`. Code and docs in `~/repos/services/moon/finance` (`tools/adib_sync`). |
 | `hc` | Manage healthchecks.io checks: status, add, pause, delete, ping history, and `apply` from a file. See [hc](#hc). |
+| `save-secret` | Save one secret into a file (here or on moon) from a KDE password popup, so the value never touches an agent, the command line or shell history. See [save-secret](#save-secret). |
 | `video-compress.sh` | Batch H.265 video compression with resize/audio options. |
 | `migrate.sh` | Migrate Minecraft mods/saves/configs between Prism Launcher instances. |
 | `grub_switcher.sh` | Switch between installed GRUB themes. |
@@ -166,6 +167,29 @@ second, while a session is active, the daemon:
   starts again and sees the session has expired.
 - Matching is by process name and Steam markers, so a renamed binary or a web
   version of an app is only caught by the hosts block.
+
+## save-secret
+
+```
+save-secret FILE VAR [--host moon] [--label TEXT] [--timeout S]   # writes VAR=value into FILE
+save-secret FILE --raw [...]                                      # FILE holds only the value
+save-secret FILE VAR --gen [--bytes N]                            # random hex token, no prompt
+... | save-secret FILE VAR --stdin                                # value from stdin
+```
+
+- Value source: `--gen`, else `--stdin`, else a `kdialog` password popup (plus a `notify-send`), else a silent
+  terminal prompt when there is no desktop session. The value is never in argv, env or shell history.
+- Writes `0600` (new parent directories `0700`) through a temp file, replaces only the `VAR=` line, keeps the
+  other lines, follows a symlinked FILE. Values are written raw (no quotes) for systemd/docker env files.
+- `--host HOST` writes over ssh (value on stdin); the popup still opens here. On a remote host `~/` is that
+  host's home: quote it (`'~/secrets/x/.env'`) or pass `$HOME/...`, which is rewritten to `~/...`.
+- Prints only `saved|added|replaced VAR (N chars) -> host:file`. Exit 1 = cancelled or empty, 124 = popup timed out.
+- Agents run it themselves; it blocks until you answer the popup, so run it with a long timeout.
+
+Known limitations:
+- Paths are limited to `A-Za-z0-9_./~@%+=:,-`, and values must be a single line.
+- It does not know which variables a service expects; the caller names the file and variable.
+- No clipboard clearing after you paste.
 
 ## hc
 
