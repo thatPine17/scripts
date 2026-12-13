@@ -35,6 +35,9 @@
 !ytmedia
 !save-secret
 !chat-tag
+!oc-archive
+!oc-archive.d/*
+!oc-archive.d/plugin/*
 !anki-cards
 !adib-sync
 !5etools-homebrew-mirror.user.js

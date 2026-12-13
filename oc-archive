@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""oc-archive: keep a readable archive of OpenCode sessions.
+
+  oc-archive run          archive every new or changed session (timer entry point)
+  oc-archive one ID       archive one session now (used by chat-tag and the idle plugin)
+  oc-archive index        rebuild INDEX.md from the saved state
+  oc-archive status       show counts, the last run and its errors
+
+Sessions are read from the OpenCode database (read-only) and exported with
+`opencode session export` (raw, unsanitized: --sanitize blanks all text). Sessions that only
+exist in the old pre-v2 tables are rendered straight from those tables. Everything lands in
+~/.local/share/oc-archive/ (mode 0700); nothing is ever deleted there. See
+~/scripts/oc-archive.d/README.md.
+"""
+import fcntl
+import gzip
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+DB = Path.home() / ".local/share/opencode/opencode.db"
+ROOT = Path(os.environ.get("OC_ARCHIVE_DIR", Path.home() / ".local/share/oc-archive"))
+STATE = ROOT / "state.json"
+LOCK = ROOT / ".lock"
+TAG_RE = re.compile(r"^\s*\[(RESOLVED|PENDING)\]\s*", re.I)
+TOOL_OUT_MAX = 800
+TOOL_IN_MAX = 200
+EXPORT_TIMEOUT = 180
+
+
+def log(msg):
+    print(f"oc-archive: {msg}", file=sys.stderr)
+
+
+# ----------------------------------------------------------------------------- state
+
+def load_state():
+    try:
+        return json.loads(STATE.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {"meta": {}, "sessions": {}}
+
+
+def atomic_write(path, data, mode=0o600):
+    tmp = path.with_name(path.name + ".tmp")
+    if isinstance(data, str):
+        data = data.encode()
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+def save_state(state):
+    atomic_write(STATE, json.dumps(state, indent=1, sort_keys=True))
+
+
+def lock():
+    ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(ROOT, 0o700)
+    fh = open(LOCK, "w")
+    fcntl.flock(fh, fcntl.LOCK_EX)
+    return fh
+
+
+# ----------------------------------------------------------------------------- sources
+
+def db():
+    con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=10)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+COLS = "id, title, directory, time_created, time_updated, parent_id, agent, model, cost, tokens_input, tokens_output"
+
+
+def list_sessions(con):
+    """All sessions, v2 table first; ids that exist only in the legacy table are marked legacy."""
+    out = {}
+    for r in con.execute(f"select {COLS} from session"):
+        out[r["id"]] = dict(r, source="legacy")
+    for r in con.execute(f"select {COLS} from session_v2"):
+        out[r["id"]] = dict(r, source="v2")
+    return out
+
+
+def get_session(con, sid):
+    for table, source in (("session_v2", "v2"), ("session", "legacy")):
+        r = con.execute(f"select {COLS} from {table} where id=?", (sid,)).fetchone()
+        if r:
+            return dict(r, source=source)
+    return None
+
+
+def export_v2(sid):
+    p = subprocess.run(["opencode", "session", "export", sid], capture_output=True, timeout=EXPORT_TIMEOUT)
+    if p.returncode != 0 or not p.stdout.strip():
+        raise RuntimeError(f"export failed rc={p.returncode}: {p.stderr.decode(errors='replace').strip()[:200]}")
+    return json.loads(p.stdout)
+
+
+def export_legacy(con, s):
+    """Build {info, messages} from the old message/part tables (the CLI cannot export these)."""
+    parts = {}
+    for r in con.execute("select message_id, data from part where session_id=? order by id", (s["id"],)):
+        parts.setdefault(r["message_id"], []).append(json.loads(r["data"]))
+    messages = []
+    for r in con.execute(
+        "select id, time_created, data from message where session_id=? order by time_created, id", (s["id"],)
+    ):
+        m = json.loads(r["data"])
+        messages.append({"id": r["id"], "created": r["time_created"], **m, "parts": parts.get(r["id"], [])})
+    return {"info": {k: s[k] for k in ("id", "title", "directory", "time_created", "time_updated", "parent_id")},
+            "legacy": True, "messages": messages}
+
+
+# ----------------------------------------------------------------------------- rendering
+
+def project_name(directory):
+    home = str(Path.home())
+    if not directory or directory.rstrip("/") == home:
+        return "home"
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", Path(directory).name) or "root"
+
+
+def fmt_ts(ms):
+    return datetime.fromtimestamp(ms / 1000).strftime("%Y-%m-%d %H:%M") if ms else "?"
+
+
+def trunc(text, n):
+    text = text.strip()
+    return text if len(text) <= n else text[:n].rstrip() + f" ... [{len(text) - n} more chars]"
+
+
+def fenced(text):
+    return "~~~~\n" + text.replace("~~~~", "~ ~ ~ ~") + "\n~~~~"
+
+
+def tool_input_summary(inp):
+    if isinstance(inp, dict):
+        for key in ("command", "filePath", "path", "pattern", "url", "query", "description", "prompt"):
+            if inp.get(key):
+                return trunc(str(inp[key]).replace("\n", " "), TOOL_IN_MAX)
+    return trunc(json.dumps(inp, ensure_ascii=False), TOOL_IN_MAX) if inp else ""
+
+
+def tool_output_text(state):
+    out = state.get("output")
+    if isinstance(out, str):
+        return out
+    texts = [c.get("text", "") for c in state.get("content") or [] if isinstance(c, dict) and c.get("type") == "text"]
+    return "\n".join(texts)
+
+
+def render_tool(name, state):
+    state = state or {}
+    line = f"- tool `{name}`"
+    summary = tool_input_summary(state.get("input"))
+    if summary:
+        line += f": {summary}"
+    status = state.get("status")
+    if status and status != "completed":
+        line += f"  [{status}]"
+    out = tool_output_text(state).strip()
+    return line + ("\n\n" + fenced(trunc(out, TOOL_OUT_MAX)) + "\n" if out else "\n")
+
+
+def fmt_model(raw):
+    try:
+        m = json.loads(raw)
+        return f"{m.get('providerID')}/{m.get('id')}" + (f" ({m['variant']})" if m.get("variant") else "")
+    except (TypeError, ValueError, AttributeError):
+        return raw
+
+
+def render_markdown(s, data):
+    tag = (TAG_RE.match(s["title"] or "") or [None, ""])[1].upper()
+    lines = [f"# {TAG_RE.sub('', s['title'] or 'Untitled').strip() or 'Untitled'}", ""]
+    meta = [("Session", s["id"]), ("Status tag", tag or "none"), ("Directory", s["directory"]),
+            ("Created", fmt_ts(s["time_created"])), ("Updated", fmt_ts(s["time_updated"])),
+            ("Agent", s.get("agent")), ("Model", fmt_model(s.get("model"))),
+            ("Cost", round(s["cost"], 4) if s.get("cost") else None), ("Tokens in/out", f"{s.get('tokens_input')}/{s.get('tokens_output')}"),
+            ("Parent session", s.get("parent_id")), ("Source", s["source"])]
+    lines += [f"- {k}: {v}" for k, v in meta if v not in (None, "", "None/None")]
+    lines.append("")
+    for m in data.get("messages", []):
+        role = m.get("type") or m.get("role")
+        when = fmt_ts(m.get("created") or (m.get("time") or {}).get("created"))
+        body = []
+        if role == "user":
+            text = m.get("text") or "\n".join(
+                p.get("text", "") for p in m.get("parts", []) if p.get("type") == "text" and not p.get("synthetic")
+            )
+            if text.strip():
+                body = ["## User  (" + when + ")", "", text.strip(), ""]
+        elif role == "assistant":
+            items = m.get("content")
+            if items is None:  # legacy: parts instead of content
+                items = [dict(p, type=p.get("type")) for p in m.get("parts", [])]
+            chunk = []
+            for x in items:
+                t = x.get("type")
+                if t == "text" and x.get("text", "").strip():
+                    chunk.append(x["text"].strip() + "\n")
+                elif t == "tool":
+                    chunk.append(render_tool(x.get("name") or x.get("tool"), x.get("state")))
+            if chunk:
+                body = ["## Assistant  (" + when + ")", ""] + chunk
+        lines += body
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def first_prompt(data):
+    for m in data.get("messages", []):
+        if (m.get("type") or m.get("role")) == "user":
+            text = m.get("text") or " ".join(
+                p.get("text", "") for p in m.get("parts", []) if p.get("type") == "text" and not p.get("synthetic")
+            )
+            if text.strip():
+                return re.sub(r"\s+", " ", text).strip()[:110]
+    return ""
+
+
+# ----------------------------------------------------------------------------- archive
+
+def archive(con, s, state):
+    data = export_legacy(con, s) if s["source"] == "legacy" else export_v2(s["id"])
+    day = datetime.fromtimestamp(s["time_created"] / 1000).strftime("%Y-%m-%d")
+    short = s["id"].removeprefix("ses_")[-8:]
+    proj = project_name(s["directory"])
+    rel = f"sessions/{proj}/{day}_{short}"
+    folder = ROOT / "sessions" / proj
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    atomic_write(ROOT / f"{rel}.md", render_markdown(s, data))
+    atomic_write(ROOT / f"{rel}.json.gz", gzip.compress(json.dumps(data, ensure_ascii=False).encode(), mtime=0))
+    state["sessions"][s["id"]] = {
+        "fp": [s["time_updated"], s["title"]], "file": rel, "project": proj, "title": s["title"],
+        "created": s["time_created"], "first_prompt": first_prompt(data), "parent": s.get("parent_id"),
+        "source": s["source"],
+    }
+
+
+def build_index(state):
+    by_proj = {}
+    for sid, e in state["sessions"].items():
+        by_proj.setdefault(e["project"], []).append(e)
+    lines = ["# OpenCode session archive", "",
+             f"{len(state['sessions'])} sessions. Read the .md files; the .json.gz next to each holds the full raw export.", ""]
+    for proj in sorted(by_proj):
+        lines += [f"## {proj}", ""]
+        for e in sorted(by_proj[proj], key=lambda e: -e["created"]):
+            m = TAG_RE.match(e["title"] or "")
+            tag = f"[{m.group(1).upper()}] " if m else ""
+            title = TAG_RE.sub("", e["title"] or "Untitled").strip() or "Untitled"
+            sub = " (subagent)" if e.get("parent") else ""
+            lines.append(f"- {fmt_ts(e['created'])[:10]} {tag}{title}{sub} — {e['first_prompt']} — `{e['file']}.md`")
+        lines.append("")
+    atomic_write(ROOT / "INDEX.md", "\n".join(lines))
+
+
+def cmd_run(only=None):
+    fh = lock()
+    state = load_state()
+    con = db()
+    sessions = list_sessions(con) if only is None else {only: get_session(con, only)}
+    if only is not None and sessions[only] is None:
+        log(f"session {only} not found")
+        return 1
+    errors, done = [], 0
+    for sid, s in sessions.items():
+        known = state["sessions"].get(sid)
+        if known and known["fp"] == [s["time_updated"], s["title"]]:
+            continue
+        try:
+            archive(con, s, state)
+            done += 1
+            save_state(state)
+        except Exception as e:  # keep going; report at the end
+            errors.append(f"{sid}: {e}")
+    build_index(state)
+    if only is None:  # a single-session run must not hide a failed full run
+        state["meta"] = {"last_run": int(time.time() * 1000), "archived": done, "errors": errors[-20:]}
+    save_state(state)
+    log(f"archived {done} session(s), {len(errors)} error(s)")
+    for e in errors:
+        log(f"  {e}")
+    fh.close()
+    return 1 if errors else 0
+
+
+def cmd_index():
+    fh = lock()
+    build_index(load_state())
+    fh.close()
+    return 0
+
+
+def cmd_status():
+    state = load_state()
+    meta = state.get("meta", {})
+    total = len(state["sessions"])
+    size = sum(f.stat().st_size for f in ROOT.rglob("*") if f.is_file()) if ROOT.exists() else 0
+    print(f"archive:   {ROOT}  ({total} sessions, {size / 1048576:.1f} MiB)")
+    last = meta.get("last_run")
+    print(f"last run:  {fmt_ts(last) if last else 'never'}  archived={meta.get('archived', 0)}")
+    for e in meta.get("errors", []):
+        print(f"error:     {e}")
+    try:
+        pending = sum(
+            1 for sid, s in list_sessions(db()).items()
+            if sid not in state["sessions"] or state["sessions"][sid]["fp"] != [s["time_updated"], s["title"]]
+        )
+        print(f"pending:   {pending} session(s) new or changed since the last run")
+    except sqlite3.Error as e:
+        print(f"pending:   unknown ({e})")
+    return 1 if meta.get("errors") else 0
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "run" and len(argv) == 2:
+        return cmd_run()
+    if cmd == "one" and len(argv) == 3 and re.fullmatch(r"ses_[A-Za-z0-9]+", argv[2]):
+        return cmd_run(argv[2])
+    if cmd == "index" and len(argv) == 2:
+        return cmd_index()
+    if cmd == "status" and len(argv) == 2:
+        return cmd_status()
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

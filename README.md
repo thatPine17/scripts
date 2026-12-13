@@ -22,6 +22,7 @@ A collection of personal Linux scripts (KDE Plasma + Wayland). Run
 | `hc` | Manage healthchecks.io checks: status, add, pause, delete, ping history, and `apply` from a file. See [hc](#hc). |
 | `save-secret` | Save one secret into a file (here or on moon) from a KDE password popup, so the value never touches an agent, the command line or shell history. See [save-secret](#save-secret). |
 | `chat-tag` | Set the `[RESOLVED]` / `[PENDING]` status tag on an OpenCode chat title: `chat-tag resolved`, `pending` or `clear` (`--session ID` for another chat). Defaults to the current chat (`$OPENCODE_SESSION_ID`). Edits the title column in `~/.local/share/opencode/opencode.db` directly and keeps the rest of the title. Agents run it as their last step. |
+| `oc-archive` | Archive OpenCode sessions as Markdown + gzipped JSON in `~/.local/share/oc-archive/`: `oc-archive run\|one <id>\|index\|status`. Runs from a user timer (every 30 min) and an OpenCode plugin (20 s after a session goes idle). Units, plugin, installer and docs in `oc-archive.d/`. |
 | `video-compress.sh` | Batch H.265 video compression with resize/audio options. |
 | `migrate.sh` | Migrate Minecraft mods/saves/configs between Prism Launcher instances. |
 | `grub_switcher.sh` | Switch between installed GRUB themes. |

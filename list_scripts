@@ -82,6 +82,11 @@ INFO = {
         "desc": "Sets the [RESOLVED]/[PENDING] status tag on an OpenCode chat title (current chat by default). Agents run it as their last step.",
         "type": "command"
     },
+    "oc-archive": {
+        "usage": "oc-archive run | one <id> | index | status",
+        "desc": "Archives OpenCode sessions as Markdown + gzipped JSON in ~/.local/share/oc-archive/ (timer every 30 min + idle plugin). Read INDEX.md there. Docs in ~/scripts/oc-archive.d/README.md.",
+        "type": "command"
+    },
     "save-secret": {
         "usage": "save-secret FILE VAR [--host moon] | FILE --raw | FILE VAR --gen",
         "desc": "Saves one secret into an env/secret file (here or on moon) from a KDE password popup; the value never reaches an agent or shell history. Agents run it themselves.",

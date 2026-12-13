@@ -1,0 +1,36 @@
+// Archives an OpenCode session each time it goes idle (after a reply), 20 s after the last
+// idle event so rapid back-and-forth runs it once. Delete the symlink
+// ~/.config/opencode/plugins/oc-archive to turn it off; the 30-minute timer still catches up.
+import { spawn } from "node:child_process"
+import { homedir } from "node:os"
+
+const DEBOUNCE_MS = 20_000
+const SCRIPT = `${homedir()}/scripts/oc-archive`
+
+export default {
+  id: "oc-archive",
+  setup(ctx: any) {
+    const timers = new Map<string, ReturnType<typeof setTimeout>>()
+    const controller = new AbortController()
+
+    void (async () => {
+      for await (const event of ctx.event.subscribe({ types: ["session.idle"], signal: controller.signal })) {
+        const id: string | undefined = event?.data?.sessionID
+        if (!id) continue
+        clearTimeout(timers.get(id))
+        timers.set(
+          id,
+          setTimeout(() => {
+            timers.delete(id)
+            spawn(SCRIPT, ["one", id], { detached: true, stdio: "ignore" }).unref()
+          }, DEBOUNCE_MS),
+        )
+      }
+    })().catch(() => {})
+
+    return () => {
+      controller.abort()
+      for (const t of timers.values()) clearTimeout(t)
+    }
+  },
+}

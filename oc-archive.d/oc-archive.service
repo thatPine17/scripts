@@ -1,0 +1,9 @@
+[Unit]
+Description=oc-archive: archive new or changed OpenCode sessions (Markdown + gzipped JSON)
+
+[Service]
+Type=oneshot
+Nice=10
+TimeoutStartSec=600
+Environment=PATH=%h/.local/share/npm-global/bin:%h/.local/bin:%h/scripts:/usr/local/bin:/usr/bin
+ExecStart=%h/scripts/oc-archive run
