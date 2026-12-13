@@ -84,7 +84,7 @@ INFO = {
     },
     "oc-archive": {
         "usage": "oc-archive run | one <id> | index | status",
-        "desc": "Archives OpenCode sessions as Markdown + gzipped JSON in ~/.local/share/oc-archive/ (timer every 30 min + idle plugin). Read INDEX.md there. Docs in ~/scripts/oc-archive.d/README.md.",
+        "desc": "Archives OpenCode sessions as Markdown + gzipped JSON in ~/.local/share/oc-archive/ (timer every 30 min + plugin after each run). Read INDEX.md there. Docs in ~/scripts/oc-archive.d/README.md.",
         "type": "command"
     },
     "save-secret": {

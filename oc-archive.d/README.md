@@ -13,7 +13,8 @@ the OpenCode DB (all projects, subagent sessions included, and old pre-v2 sessio
 - `state.json` change-detection fingerprints and the last run
 
 An OpenCode plugin (`plugin/`, linked as `~/.config/opencode/plugins/oc-archive`) also runs
-`oc-archive one <id>` 20 s after a session goes idle, so each reply is captured. Nothing in the
+`oc-archive one <id>` 20 s after each run of a session ends (`session.execution.succeeded/failed/interrupted`; the
+`session.idle` event is never emitted in v2), so each reply is captured. Nothing in the
 archive is ever deleted, and it is kept on victus only (borg backs it up as part of `/home/Yehia`).
 
 ## Commands
