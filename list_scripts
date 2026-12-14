@@ -42,6 +42,11 @@ INFO = {
         "desc": "Homebrew save sidecar for the 5etools site. Runs on moon (5etools-save.service), not here; copy it there after changes.",
         "type": "background"
     },
+    "rule-lookup": {
+        "usage": "rule-lookup [-e 2024|2014|both] [-n N] [--text] [--rulings-only] QUERY",
+        "desc": "D&D rules lookup: house rulings in ~/dnd/dnd/Rulings first, then 2024/2014 rules from the local 5etools data. Used by the rules-judge skill.",
+        "type": "command"
+    },
     "ytmedia": {
         "usage": "ytmedia info|transcript|frames|clean URL",
         "desc": "Pulls a YouTube video's metadata, timestamped transcript (subtitles, else whisper) or frames to /tmp/opencode/youtube-<id>/. Built for AI agents.",

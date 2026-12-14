@@ -1,0 +1,517 @@
+#!/usr/bin/env python3
+"""
+rule-lookup - D&D rules lookup for use at the table (built for the rules-judge skill).
+
+Searches, in this order:
+  1. house rulings   ~/dnd/dnd/Rulings/*.md   (override with $RULINGS_DIR)
+  2. rules data      ~/dnd/5e-Tools/data       (override with $FIVETOOLS_DIR)
+     variant rules, actions, conditions, skills, senses, spells, feats, items,
+     then (only if nothing matched by name) full text of the PHB/DMG books
+  3. homebrew        <5etools>/homebrew/*.json
+
+Editions: 2024 sources (XPHB, XDMG, ...) are the default. Where a 2014 version
+exists and its text differs, a note says so; --edition both prints it too.
+
+Usage:
+  rule-lookup QUERY...            name match, then text search if no name matches
+  rule-lookup -e both grapple     show 2024 and 2014 versions
+  rule-lookup -n 5 opportunity    print up to 5 results in full (default 3)
+  rule-lookup --text "half cover" force a full-text search
+  rule-lookup --rulings-only fall   only the house rulings
+  rule-lookup --no-rulings grapple  skip the house rulings
+"""
+import argparse
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+FIVETOOLS = Path(os.environ.get("FIVETOOLS_DIR", "~/dnd/5e-Tools")).expanduser()
+RULINGS = Path(os.environ.get("RULINGS_DIR", "~/dnd/dnd/Rulings")).expanduser()
+
+# Sources published for the 2024 rules (from data/books.json, published >= 2024).
+SOURCES_2024 = {
+    "XPHB", "XDMG", "XMM", "XSAC", "PaF", "ABH", "FRAiF", "FRHoF", "NF",
+    "LFL", "EFA", "CaBoMP", "RHW",
+}
+
+# (file, list key, kind label)
+RULE_FILES = [
+    ("variantrules.json", "variantrule", "rule"),
+    ("actions.json", "action", "action"),
+    ("conditionsdiseases.json", "condition", "condition"),
+    ("conditionsdiseases.json", "status", "status"),
+    ("conditionsdiseases.json", "disease", "disease"),
+    ("skills.json", "skill", "skill"),
+    ("senses.json", "sense", "sense"),
+    ("feats.json", "feat", "feat"),
+    ("bastions.json", "facility", "facility"),
+]
+BIG_FILES = [  # loaded too, but kept separate so rule-only searches stay fast
+    ("items.json", "item", "item"),
+    ("items-base.json", "baseitem", "item"),
+    ("optionalfeatures.json", "optionalfeature", "option"),
+]
+BOOKS = ["book-xphb", "book-xdmg", "book-phb", "book-dmg"]
+
+
+# ----------------------------------------------------------------- rendering
+def strip_tags(s):
+    def rep(m):
+        tag, body = m.group(1), m.group(2)
+        parts = body.split("|")
+        if tag == "dc":
+            return "DC " + parts[0]
+        if tag in ("hit",):
+            return "+" + parts[0] if not parts[0].startswith(("+", "-")) else parts[0]
+        if tag == "h":
+            return "Hit: "
+        if tag == "atk":
+            return {"mw": "Melee Weapon Attack:", "rw": "Ranged Weapon Attack:",
+                    "ms": "Melee Spell Attack:", "rs": "Ranged Spell Attack:",
+                    "m": "Melee Attack:", "r": "Ranged Attack:"}.get(parts[0], parts[0])
+        if tag == "recharge":
+            return "(Recharge %s-6)" % (parts[0] or "6")
+        if tag in ("b", "i", "bold", "italic", "u", "s", "strike", "note", "color"):
+            return parts[0]
+        if tag in ("damage", "dice", "d20", "scaledamage", "scaledice", "chance"):
+            return parts[-1] if tag.startswith("scale") and len(parts) > 2 else parts[0]
+        # {@tag Name|Source|Display text}
+        return parts[2] if len(parts) > 2 and parts[2] else parts[0]
+    prev = None
+    while prev != s:
+        prev, s = s, re.sub(r"\{@(\w+)(?: ([^{}]*))?\}", lambda m: rep_safe(m, rep), s)
+    return s
+
+
+def rep_safe(m, rep):
+    class M:
+        def __init__(self, m):
+            self._m = m
+
+        def group(self, i):
+            return self._m.group(i) if self._m.group(i) is not None else ""
+    return rep(M(m))
+
+
+def render(node, depth=0):
+    """Render 5etools entries to plain markdown-ish text."""
+    out = []
+    if node is None:
+        return out
+    if isinstance(node, str):
+        return [strip_tags(node)]
+    if isinstance(node, list):
+        for n in node:
+            out += render(n, depth)
+        return out
+    t = node.get("type")
+    name = node.get("name")
+    if t == "list":
+        for it in node.get("items", []):
+            sub = render(it, depth + 1)
+            if sub:
+                out.append("- " + sub[0])
+                out += ["  " + x for x in sub[1:]]
+        return out
+    if t == "item":
+        body = node.get("entry") or node.get("entries")
+        sub = render(body, depth + 1)
+        head = strip_tags(name or "")
+        if sub:
+            out.append(("%s. " % head if head else "") + sub[0])
+            out += sub[1:]
+        return out
+    if t == "table":
+        if node.get("caption"):
+            out.append(strip_tags(node["caption"]))
+        labels = [strip_tags(str(x)) for x in node.get("colLabels", [])]
+        if labels:
+            out.append("| " + " | ".join(labels) + " |")
+        for row in node.get("rows", []):
+            cells = []
+            for c in row:
+                if isinstance(c, dict):
+                    c = " ".join(render(c.get("entry") or c.get("roll") or c, depth)) if "entry" in c else \
+                        render_roll(c)
+                cells.append(strip_tags(str(c)))
+            out.append("| " + " | ".join(cells) + " |")
+        return out
+    if t in ("image", "gallery", "statblock", "statblockInline"):
+        return out
+    if t in ("link",):
+        return [node.get("text", "")]
+    # section / entries / inset / insetReadaloud / quote / variant ...
+    sub = render(node.get("entries", []), depth + 1)
+    if name:
+        out.append("**%s.**" % strip_tags(name) if depth else "**%s**" % strip_tags(name))
+    out += sub
+    return out
+
+
+def render_roll(c):
+    r = c.get("roll", {})
+    if "exact" in r:
+        return str(r["exact"])
+    if "min" in r:
+        return "%s-%s" % (r["min"], r["max"])
+    return ""
+
+
+def ed_of(src):
+    return "2024" if src in SOURCES_2024 else "2014"
+
+
+SCHOOLS = {"A": "Abjuration", "C": "Conjuration", "D": "Divination", "E": "Enchantment",
+           "V": "Evocation", "I": "Illusion", "N": "Necromancy", "T": "Transmutation"}
+
+
+def spell_head(sp):
+    lvl = sp.get("level", 0)
+    lv = "Cantrip" if lvl == 0 else "Level %d" % lvl
+    head = ["%s %s" % (lv, SCHOOLS.get(sp.get("school"), sp.get("school", "")))]
+    t = sp.get("time", [{}])[0]
+    head.append("Casting time: %s %s" % (t.get("number", ""), t.get("unit", "")))
+    r = sp.get("range", {})
+    d = r.get("distance", {})
+    head.append("Range: %s" % (" ".join(str(x) for x in (d.get("amount", ""), d.get("type", r.get("type", "")))).strip()))
+    c = sp.get("components", {})
+    comp = [k.upper() for k in ("v", "s") if c.get(k)]
+    if c.get("m"):
+        m = c["m"]
+        comp.append("M (%s)" % (m if isinstance(m, str) else m.get("text", "")))
+    head.append("Components: " + ", ".join(comp))
+    du = sp.get("duration", [{}])[0]
+    if du.get("type") == "timed":
+        dd = du.get("duration", {})
+        s = "%s %s" % (dd.get("amount", ""), dd.get("type", ""))
+        if du.get("concentration"):
+            s = "Concentration, up to " + s
+        head.append("Duration: " + s)
+    else:
+        head.append("Duration: " + du.get("type", ""))
+    return " | ".join(head)
+
+
+def entry_text(e):
+    lines = []
+    if e["_kind"] == "spell":
+        lines.append(spell_head(e))
+    elif e["_kind"] == "item":
+        bits = [str(x) for x in (e.get("rarity"), e.get("type")) if x]
+        if e.get("reqAttune"):
+            bits.append("requires attunement" if e["reqAttune"] is True else "attunement: %s" % e["reqAttune"])
+        if bits:
+            lines.append(" | ".join(bits))
+    elif e["_kind"] == "action" and e.get("time"):
+        tm = e["time"][0]
+        if isinstance(tm, dict):
+            lines.append("Time: %s %s" % (tm.get("number", ""), tm.get("unit", "")))
+    lines += render(e.get("entries", []))
+    if e.get("entriesHigherLevel"):
+        lines += render(e["entriesHigherLevel"])
+    return "\n".join(lines)
+
+
+# ----------------------------------------------------------------- loading
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def load_entries(include_big):
+    data = FIVETOOLS / "data"
+    ents = []
+    files = RULE_FILES + (BIG_FILES if include_big else [])
+    cache = {}
+    for fn, key, kind in files:
+        d = cache.setdefault(fn, load(data / fn))
+        for e in d.get(key, []):
+            e["_kind"] = kind
+            ents.append(e)
+    # spells
+    for p in sorted((data / "spells").glob("spells-*.json")):
+        for e in load(p).get("spell", []):
+            e["_kind"] = "spell"
+            ents.append(e)
+    return ents
+
+
+def load_homebrew():
+    ents = []
+    hb = FIVETOOLS / "homebrew"
+    for p in sorted(hb.glob("*.json")):
+        if p.name == "index.json":
+            continue
+        d = load(p)
+        for key, val in d.items():
+            if key.startswith("_") or not isinstance(val, list):
+                continue
+            for e in val:
+                if isinstance(e, dict) and e.get("name") and "entries" in e:
+                    e["_kind"] = "homebrew " + key
+                    e["_brew"] = p.name
+                    ents.append(e)
+    return ents
+
+
+def book_sections():
+    """Yield (source, path-of-headings, entries) for each section/subsection in the books."""
+    res = []
+
+    def walk(src, trail, node):
+        if isinstance(node, dict):
+            name = node.get("name")
+            t = trail + [strip_tags(name)] if name else trail
+            ents = node.get("entries")
+            if isinstance(ents, list):
+                direct = [x for x in ents if not (isinstance(x, dict) and x.get("entries"))]
+                if direct:
+                    res.append((src, t, direct, node.get("page")))
+                for x in ents:
+                    walk(src, t, x)
+        elif isinstance(node, list):
+            for x in node:
+                walk(src, trail, x)
+    for b in BOOKS:
+        d = load(FIVETOOLS / "data" / "book" / (b + ".json"))
+        src = b.split("-")[1].upper().replace("XPHB", "XPHB")
+        walk(src, [], d.get("data", []))
+    return res
+
+
+# ----------------------------------------------------------------- matching
+def norm(s):
+    return re.sub(r"[^a-z0-9 ]", "", s.lower().replace("-", " ").replace("'", ""))
+
+
+def score_name(q, name):
+    n, qq = norm(name), norm(q)
+    if n == qq:
+        return 100
+    if n.startswith(qq):
+        return 80
+    toks = qq.split()
+    if qq and (" " + qq + " ") in (" " + n + " "):
+        return 70
+    if toks and all(t in n.split() or t in n for t in toks):
+        return 50
+    if qq in n:
+        return 40
+    st = re.sub(r"(ing|ed|es|e|s)$", "", qq)
+    if len(st) > 3 and st in n.replace("ing", "").replace("ed ", " "):
+        return 35
+    return 0
+
+
+def search_name(q, ents):
+    hits = []
+    for e in ents:
+        s = score_name(q, e["name"])
+        if s:
+            hits.append((s, e))
+    return hits
+
+
+def best_per_name(hits, edition):
+    """Group by (name, kind). Return list of (score, primary, other_edition_or_None)."""
+    groups = {}
+    for s, e in hits:
+        groups.setdefault((norm(e["name"]), e["_kind"]), []).append((s, e))
+    out = []
+    for (_, kind), items in groups.items():
+        want = [x for x in items if ed_of(x[1].get("source")) == edition]
+        other = [x for x in items if ed_of(x[1].get("source")) != edition]
+        if edition == "both":
+            want, other = items, []
+        if not want:
+            want, other = other, []  # only exists in the other edition
+        want.sort(key=lambda x: (-x[0], x[1].get("source", "")))
+        other.sort(key=lambda x: x[1].get("source", ""))
+        pen = 25 if (edition != "both" and ed_of(want[0][1].get("source")) != edition
+                     and not want[0][1].get("_brew")) else 0
+        out.append((want[0][0] - pen, want, other[0][1] if other else None))
+    out.sort(key=lambda t: (-t[0], norm(t[1][0][1]["name"])))
+    return out
+
+
+def src_label(e):
+    s = e.get("source", "?")
+    p = e.get("page")
+    lab = "%s%s" % (s, " p.%s" % p if p else "")
+    if e.get("_brew"):
+        lab = "HOMEBREW %s" % e["_brew"]
+    return lab
+
+
+def print_entry(e, tag=""):
+    print("### %s  [%s] (%s %s)%s" % (e["name"], src_label(e), ed_of(e.get("source")) if not e.get("_brew") else "homebrew",
+                                      e["_kind"], tag))
+    print(entry_text(e))
+    print()
+
+
+# ----------------------------------------------------------------- rulings
+def parse_frontmatter(text):
+    fm, body = {}, text
+    if text.startswith("---"):
+        end = text.find("\n---", 3)
+        if end != -1:
+            for line in text[3:end].splitlines():
+                m = re.match(r"^([A-Za-z_]+):\s*(.*)$", line)
+                if m:
+                    fm[m.group(1)] = m.group(2).strip()
+            body = text[end + 4:]
+    return fm, body
+
+
+def search_rulings(q):
+    if not RULINGS.is_dir():
+        return [], 0
+    toks = [t for t in norm(q).split() if len(t) > 1]
+    if not toks:
+        return [], 0
+    hits, superseded = [], 0
+    for p in sorted(RULINGS.glob("*.md")):
+        text = p.read_text(encoding="utf-8", errors="replace")
+        fm, body = parse_frontmatter(text)
+        hay = norm(p.stem + " " + fm.get("topic", "") + " " + fm.get("keywords", ""))
+        full = norm(text)
+        score = sum(3 for t in toks if t in hay) + sum(1 for t in toks if t in full)
+        if score == 0:
+            continue
+        if fm.get("status", "active").strip().lower() == "superseded":
+            superseded += 1
+            continue
+        hits.append((score, p, fm, body))
+    hits.sort(key=lambda h: -h[0])
+    return hits, superseded
+
+
+def print_rulings(q):
+    hits, sup = search_rulings(q)
+    if not hits:
+        print("## HOUSE RULINGS: none match%s\n" % (" (%d superseded)" % sup if sup else ""))
+        return False
+    print("## HOUSE RULINGS (these override the book)")
+    for score, p, fm, body in hits[:5]:
+        print("### %s  [%s, %s]" % (p.stem, fm.get("status", "active"), fm.get("date", "no date")))
+        for k in ("topic", "rule_ref", "session"):
+            if fm.get(k):
+                print("%s: %s" % (k, fm[k]))
+        print(body.strip())
+        print()
+    if sup:
+        print("(%d superseded ruling(s) also match; not shown)\n" % sup)
+    return True
+
+
+# ----------------------------------------------------------------- main
+def snippet(text, toks, width=260):
+    low = text.lower()
+    pos = min((low.find(t) for t in toks if low.find(t) != -1), default=0)
+    a = max(0, pos - width // 3)
+    s = text[a:a + width].replace("\n", " ")
+    return ("..." if a else "") + s + ("..." if a + width < len(text) else "")
+
+
+def text_search(q, ents, edition, limit):
+    toks = [t for t in norm(q).split() if len(t) > 2] or norm(q).split()
+    scored = []
+    for e in ents:
+        if edition != "both" and ed_of(e.get("source")) != edition and not e.get("_brew"):
+            continue
+        txt = norm(" ".join(render(e.get("entries", []))))
+        if all(t in txt for t in toks):
+            bonus = 8 * sum(1 for t in toks if t in norm(e["name"]))
+            if e["_kind"] in ("rule", "action", "condition", "status", "skill", "sense"):
+                bonus += 6
+            elif e["_kind"] == "item":
+                bonus -= 4
+            scored.append((min(sum(txt.count(t) for t in toks), 10) + bonus, "entry", e))
+    for src, trail, ents_, page in book_sections():
+        if edition != "both" and ed_of(src) != edition:
+            continue
+        raw = " ".join(render(ents_))
+        txt = norm(raw)
+        if all(t in txt for t in toks):
+            bonus = 5 * sum(1 for t in toks if t in norm(trail[-1] if trail else ""))
+            scored.append((min(sum(txt.count(t) for t in toks), 10) + 2 + bonus, "book", (src, trail, raw, page)))
+    scored.sort(key=lambda x: -x[0])
+    return scored[:limit], toks
+
+
+def main():
+    ap = argparse.ArgumentParser(description="D&D rules lookup", add_help=True)
+    ap.add_argument("query", nargs="*")
+    ap.add_argument("-e", "--edition", choices=["2024", "2014", "both"], default="2024")
+    ap.add_argument("-n", type=int, default=3, help="results printed in full (default 3)")
+    ap.add_argument("--text", action="store_true", help="force full-text search")
+    ap.add_argument("--rulings-only", action="store_true")
+    ap.add_argument("--no-rulings", action="store_true")
+    a = ap.parse_args()
+    q = " ".join(a.query).strip()
+    if not q:
+        ap.print_help()
+        return 2
+
+    if not a.no_rulings:
+        print_rulings(q)
+    if a.rulings_only:
+        return 0
+    if not (FIVETOOLS / "data").is_dir():
+        print("5etools data not found at %s (set FIVETOOLS_DIR)" % FIVETOOLS, file=sys.stderr)
+        return 1
+
+    print("## RULES DATA (%s)" % ("2024 default; 2014 shown if it differs" if a.edition == "2024" else a.edition))
+    ents = load_entries(include_big=True) + load_homebrew()
+    groups = [] if a.text else best_per_name(search_name(q, ents), a.edition)
+
+    if groups:
+        for _, want, other in groups[:a.n]:
+            for _, e in want[:2 if a.edition == "both" else 1]:
+                print_entry(e, "  <-- 2014 ONLY: no %s entry by this name; check the book text below" % a.edition
+                            if a.edition != "both" and ed_of(e.get("source")) != a.edition and not e.get("_brew") else "")
+                if a.edition != "both" and ed_of(e.get("source")) != a.edition and not e.get("_brew"):
+                    res, toks = text_search(q, ents, a.edition, 3)
+                    for _, kind, obj in res:
+                        if kind == "book":
+                            print("   %s book match: %s [%s p.%s]: %s\n" % (a.edition, " > ".join(obj[1]), obj[0], obj[3] or "?",
+                                                                      snippet(obj[2], toks, 300)))
+            if other is not None:
+                same = entry_text(other) == entry_text(want[0][1])
+                src = want[0][1]
+                if a.edition == "2024" and ed_of(src.get("source")) == "2024":
+                    print("> 2014 version (%s) %s. Use -e both to print it.\n" %
+                          (src_label(other), "has the same text" if same else "DIFFERS"))
+        rest = groups[a.n:]
+        if rest:
+            print("Also matched by name: " + "; ".join(
+                "%s (%s, %s)" % (g[1][0][1]["name"], g[1][0][1].get("source"), g[1][0][1]["_kind"]) for g in rest[:15]))
+        return 0
+
+    # no name match: full text across entries and books
+    res, toks = text_search(q, ents, a.edition, a.n + 5)
+    if not res:
+        print("No match in rules data. No ruling exists for this: offer the DM options.")
+        return 0
+    print("No name match; text matches for: %s\n" % " ".join(toks))
+    for i, (sc, kind, obj) in enumerate(res):
+        if kind == "entry":
+            e = obj
+            print("### %s  [%s] (%s)" % (e["name"], src_label(e), e["_kind"]))
+            print(snippet(" ".join(render(e.get("entries", []))), toks))
+        else:
+            src, trail, raw, page = obj
+            print("### %s  [%s p.%s]" % (" > ".join(trail), src, page or "?"))
+            print(snippet(raw, toks, 400))
+        print()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

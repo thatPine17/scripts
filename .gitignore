@@ -23,6 +23,7 @@
 !migrate.sh
 !moonlight.sh
 !review_sessions.sh
+!rule-lookup
 !scrcpy-wifi.sh
 !second_cursor.py
 !ssh_phone.sh

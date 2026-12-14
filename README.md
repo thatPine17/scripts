@@ -15,6 +15,7 @@ A collection of personal Linux scripts (KDE Plasma + Wayland). Run
 | `commands.sh` | Menu of handy shell command snippets (copy to clipboard). |
 | `transcribe_videos` | Generate `.srt` subtitles via `faster_whisper` (AI) from video or audio files. `transcribe_videos [FILE...] [--out-dir DIR] [--model small] [--device cuda] [--lang xx]`; with no files it processes every media file in the current directory. Skips files that already have an `.srt`. |
 | `ytmedia` | Text and images from a YouTube video for AI agents. See [ytmedia](#ytmedia). |
+| `rule-lookup` | D&D rules lookup at the table: house rulings, then 2024 rules, then 2014, from the local 5etools data. See [rule-lookup](#rule-lookup). |
 | `anki-cards` | Shim for the anki-cards flashcard pipeline (DB, review UI, Anki sync). Code and docs in `~/repos/services/victus/anki-cards`. |
 | `bin/5etools-save` | Homebrew save sidecar for the 5etools site on moon (Python, `127.0.0.1:13004`). It runs on moon as `5etools-save.service`, not on victus: copy it to `moon:~/apps/5etools/5etools-save` after changes and restart the unit. Details in SYSTEM.md, "5etools". |
 | `5etools-homebrew-mirror.user.js` | Tampermonkey userscript: posts the 5etools editor's homebrew to `https://5etools.moon.thatpine.dev/save-brew` on every save. Paste it into Tampermonkey by hand after changes. |
@@ -319,3 +320,28 @@ Known limits:
   the system yt-dlp is too old for YouTube's current player: use the nightly build via
   `YTDLP_BIN` (download `yt_dlp_linux` from github.com/yt-dlp/yt-dlp-nightly-builds).
   `ytmedia` prints this hint itself.
+
+## rule-lookup
+
+Looks up a D&D rule for the `rules-judge` skill in the D&D vault (`~/dnd/dnd/.opencode/skills/rules-judge/`).
+One command searches, in order: house rulings (`~/dnd/dnd/Rulings/*.md`), the local 5etools data
+(`~/dnd/5e-Tools/data`: rules, actions, conditions, skills, senses, spells, feats, items, then the
+PHB/DMG book text if nothing matches by name), and 5etools homebrew. Python standard library only.
+
+| Command | What it does |
+|---|---|
+| `rule-lookup QUERY` | House rulings, then the 2024 entry. A note says whether the 2014 version differs. |
+| `rule-lookup -e both QUERY` | Print the 2014 and 2024 versions. |
+| `rule-lookup -n 5 QUERY` | Print up to 5 results in full (default 3); the rest are listed by name. |
+| `rule-lookup --text "phrase" ` | Force a full-text search of rules and books. |
+| `rule-lookup --rulings-only QUERY` / `--no-rulings` | Only search house rulings / skip them. |
+
+Environment: `FIVETOOLS_DIR` (default `~/dnd/5e-Tools`), `RULINGS_DIR` (default `~/dnd/dnd/Rulings`).
+
+Known limits:
+- 2024 sources are a fixed list in the script (`SOURCES_2024`: XPHB, XDMG, XMM, XSAC, EFA, FRHoF and
+  other 2024 books). Add new 2024 books there.
+- The data is 5etools JSON, so some 2024 rules are missing or live only in book prose (for example,
+  there is no 2024 "Falling" entry; the lookup shows the 2014 one and says so).
+- Name matching is plain substring/token matching. A rule filed under a different name needs a
+  second keyword or `--text`.
