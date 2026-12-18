@@ -41,6 +41,7 @@
 !oc-archive.d/plugin/*
 !anki-cards
 !adib-sync
+!apk-adstub
 !5etools-homebrew-mirror.user.js
 !bin/5etools-save
 

@@ -57,6 +57,11 @@ INFO = {
         "desc": "You log in to ADIB online banking (phone 2FA); it reads the covered card and account transaction tables month by month and sends them to the finance app. Code in ~/repos/services/moon/finance/tools/adib_sync.",
         "type": "command"
     },
+    "apk-adstub": {
+        "usage": "apk-adstub scan|patch|profiles <package|apk>",
+        "desc": "Patches Android app APKs so rewarded ads reward instantly with no video and interstitials/banners are disabled; installs a re-signed clone beside the original. Code and docs in ~/repos/system/infra/apk-adstub.",
+        "type": "command"
+    },
     "anki-cards": {
         "usage": "anki-cards batch|source|map|card|lint|review|stats|sync|pull|serve ...",
         "desc": "Agent-made Anki flashcards: knowledge map, cards, reviewer verdicts, review UI and AnkiConnect sync. Code in ~/repos/services/victus/anki-cards.",
