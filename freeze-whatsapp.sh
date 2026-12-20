@@ -12,7 +12,9 @@ export PATH="/usr/bin:/bin:$PATH"   # KDE Connect may start us with a minimal PA
 HOST="${PHONE_HOST:-phone}"
 FIXED_PORT="${FIXED_PORT:-5555}"
 PKG="com.whatsapp"
-PWA_CLASS="crx_hnpfjngllnobngcgfapefoaidbinmjnm"   # WhatsApp Web PWA (Helium)
+# WhatsApp Web PWA (Helium). This is the real Wayland window class; the
+# StartupWMClass in the .desktop file (crx_...) does not match any window.
+PWA_CLASS="chrome-hnpfjngllnobngcgfapefoaidbinmjnm-Default"
 
 say() {
     echo "$*"
@@ -38,10 +40,15 @@ find_and_connect() {
 # Close only the WhatsApp PWA window(s). Never kill the process: it is the main
 # Helium browser process, so that would take every other browser window with it.
 close_pwa() {
-    local win
-    for win in $(kdotool search --class "$PWA_CLASS" 2>/dev/null); do
-        kdotool windowclose "$win" 2>/dev/null
+    local win i
+    for i in 1 2 3 4 5; do   # a close request is sometimes ignored: retry
+        [ -z "$(kdotool search --class "$PWA_CLASS" 2>/dev/null)" ] && return 0
+        for win in $(kdotool search --class "$PWA_CLASS" 2>/dev/null); do
+            kdotool windowclose "$win" 2>/dev/null
+        done
+        sleep 2
     done
+    [ -z "$(kdotool search --class "$PWA_CLASS" 2>/dev/null)" ]
 }
 
 # --- connect to the phone ---------------------------------------------------
@@ -78,12 +85,12 @@ fi
 
 case "$action" in
     freeze)
-        close_pwa
+        close_pwa || pwa_warn=" (WhatsApp window would NOT close!)"
         # The deny bit does nothing while the OEM_DENY_3 chain is disabled
         # (it is off by default and may reset on reboot), so always enable it.
         adb -s "$serial" shell cmd connectivity set-chain3-enabled true >/dev/null 2>&1
         adb -s "$serial" shell cmd connectivity set-package-networking-enabled false "$PKG" >/dev/null 2>&1
-        want=deny; msg="🧊 WhatsApp frozen (PWA closed, phone network cut)" ;;
+        want=deny; msg="🧊 WhatsApp frozen (PWA closed, phone network cut)$pwa_warn" ;;
     unfreeze)
         adb -s "$serial" shell cmd connectivity set-package-networking-enabled true "$PKG" >/dev/null 2>&1
         want=allow; msg="🔥 WhatsApp unfrozen" ;;
