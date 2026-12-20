@@ -79,6 +79,9 @@ fi
 case "$action" in
     freeze)
         close_pwa
+        # The deny bit does nothing while the OEM_DENY_3 chain is disabled
+        # (it is off by default and may reset on reboot), so always enable it.
+        adb -s "$serial" shell cmd connectivity set-chain3-enabled true >/dev/null 2>&1
         adb -s "$serial" shell cmd connectivity set-package-networking-enabled false "$PKG" >/dev/null 2>&1
         want=deny; msg="🧊 WhatsApp frozen (PWA closed, phone network cut)" ;;
     unfreeze)
