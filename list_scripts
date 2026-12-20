@@ -17,6 +17,11 @@ INFO = {
         "desc": "Automatically launches scrcpy (screen mirroring) when an Android device is connected via USB.",
         "type": "background"
     },
+    "freeze-whatsapp.sh": {
+        "usage": "freeze-whatsapp.sh [freeze|unfreeze]",
+        "desc": "Toggles frozen WhatsApp: closes the WhatsApp Web PWA window and cuts the phone's WhatsApp network via wireless adb; run again to undo. Made for KDE Connect Run Command.",
+        "type": "command"
+    },
     "scrcpy-wifi.sh": {
         "usage": "scrcpy-wifi.sh [scrcpy args]",
         "desc": "Mirrors the phone with scrcpy over Wi-Fi/Tailscale. Connects to 'phone:5555' (set up at phone boot by phone/adb-5555.sh), falling back to scanning for the Wireless debugging port, then launches scrcpy.",

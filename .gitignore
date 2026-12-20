@@ -15,6 +15,7 @@
 !commands.sh
 !cursor_overlay.py
 !focus.py
+!freeze-whatsapp.sh
 !focus.service
 !grub-fake-os
 !grub_switcher.sh
