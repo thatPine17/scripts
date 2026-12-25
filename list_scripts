@@ -97,6 +97,11 @@ INFO = {
         "desc": "Sets the [RESOLVED]/[PENDING] status tag on an OpenCode chat title (current chat by default). Agents run it as their last step.",
         "type": "command"
     },
+    "oc-prune.d": {
+        "usage": "/prune [N] (inside an OpenCode chat)",
+        "desc": "OpenCode plugin: drops old tool outputs from context, keeping the last N turns (default 3). Docs in ~/scripts/oc-prune.d/README.md.",
+        "type": "command"
+    },
     "oc-archive": {
         "usage": "oc-archive run | one <id> | index | status",
         "desc": "Archives OpenCode sessions as Markdown + gzipped JSON in ~/.local/share/oc-archive/ (timer every 30 min + plugin after each run). Read INDEX.md there. Docs in ~/scripts/oc-archive.d/README.md.",

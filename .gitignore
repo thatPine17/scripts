@@ -40,6 +40,9 @@
 !oc-archive
 !oc-archive.d/*
 !oc-archive.d/plugin/*
+!oc-prune.d/
+!oc-prune.d/*
+!oc-prune.d/plugin/*
 !anki-cards
 !adib-sync
 !apk-adstub
